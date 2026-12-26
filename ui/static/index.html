@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>BlockClicker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="icon.png"><link rel="stylesheet" href="app.css"></head>
+<body>
+<header>
+  <input id="name" aria-label="Script name" maxlength="60" spellcheck="false">
+  <span id="saved" role="status"></span>
+  <span class="gap"></span>
+  <button id="update" hidden>Update</button>
+  <button id="undo" class="plain" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="redo" class="plain" title="Redo (Ctrl+Y)">Redo</button>
+  <button id="code" class="plain" aria-pressed="true">Code</button>
+  <button id="settings" class="plain">Settings</button>
+  <button id="run"><span id="runlabel">Start</span><kbd id="runkey">F6</kbd></button>
+</header>
+<main>
+  <nav aria-label="Scripts">
+    <h2>My scripts</h2>
+    <ul id="list"></ul>
+    <div class="navfoot"><button id="new" class="solid">New script</button>
+    <button id="import" class="plain">Import from file</button></div>
+  </nav>
+  <section id="editor" aria-label="Blocks"></section>
+  <aside id="codepane" aria-label="Code"><h2>Code</h2><ol id="lines"></ol></aside>
+</main>
+<footer id="foot" role="status"><i></i><span id="msg">Drag blocks from the left and snap them under a yellow block.</span></footer>
+<dialog id="dlg"></dialog>
+<input type="color" id="colour" tabindex="-1" aria-hidden="true">
+<input type="file" id="file" accept=".json" hidden>
+<script src="app.js"></script>
+</body></html>

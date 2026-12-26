@@ -1,0 +1,26 @@
+# BlockClicker
+
+A block-coding autoclicker for Windows 10 and 11 (64-bit).
+
+- `BlockClicker.exe` is the whole app. Nothing to install.
+- Scripts save by themselves to `%APPDATA%\BlockClicker\scripts`. Deleted ones move to `%APPDATA%\BlockClicker\deleted`.
+- F6 starts and stops the open script from any program. Change it in Settings.
+- Programs that run as administrator ignore input from normal apps. To control one, right-click BlockClicker and choose "Run as administrator".
+
+## Building from source
+
+Needs Go and Node.js.
+
+    cd ui && npm install && sh build.sh && cd ..
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o BlockClicker.exe .
+
+`find.go` finds images on the screen, `dot_windows.go` draws the draggable dot and captures the screen, `engine.go` runs scripts, `backend_windows.go` sends the input, `store.go` saves, and `ui/src/blocks.js` defines the blocks.
+The `.syso` file holds the icon and manifest; rebuild it with `go-winres make --arch amd64` after changing `winres/`.
+
+Uses Blockly (Apache 2.0) and go-webview2 (MIT).
+
+## Publishing an update
+
+1. Raise `version` in `update.go`.
+2. Run `sh release.sh "What changed"`. It writes the new app and `latest.json` into `release/`.
+3. Put both files on the `updates` branch. Every installed copy finds them within six hours, or at its next launch, and asks before updating.

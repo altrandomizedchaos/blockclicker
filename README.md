@@ -7,6 +7,8 @@ A block-coding autoclicker for Windows 10 and 11 (64-bit).
 - F6 starts and stops the open script from any program. Change it in Settings.
 - Programs that run as administrator ignore input from normal apps. To control one, right-click BlockClicker and choose "Run as administrator".
 
+- Pictures and sounds you add are kept in `%APPDATA%\BlockClicker\files`.
+
 ## Building from source
 
 Needs Go and Node.js.
@@ -14,7 +16,7 @@ Needs Go and Node.js.
     cd ui && npm install && sh build.sh && cd ..
     GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui" -o BlockClicker.exe .
 
-`find.go` finds images on the screen, `dot_windows.go` draws the draggable dot and captures the screen, `engine.go` runs scripts, `backend_windows.go` sends the input, `store.go` saves, and `ui/src/blocks.js` defines the blocks.
+`screens.go` draws the mini screens and effects, `screens_windows.go` shows them, `blocks_more.go` runs the screen, sound and list blocks, `find.go` finds images on the screen, `dot_windows.go` draws the draggable dot and captures the screen, `engine.go` runs scripts, `backend_windows.go` sends the input, `store.go` saves, and `ui/src/blocks.js` defines the blocks.
 The `.syso` file holds the icon and manifest; rebuild it with `go-winres make --arch amd64` after changing `winres/`.
 
 Uses Blockly (Apache 2.0) and go-webview2 (MIT).

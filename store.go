@@ -19,6 +19,7 @@ type Script struct {
 	Name      string          `json:"name"`
 	Updated   time.Time       `json:"updated"`
 	Workspace json.RawMessage `json:"workspace,omitempty"`
+	Screens   json.RawMessage `json:"screens,omitempty"`
 }
 
 type Settings struct {
@@ -26,6 +27,10 @@ type Settings struct {
 	Countdown int    `json:"countdown"`
 	Last      string `json:"last"`
 	ShowCode  bool   `json:"showCode"`
+	Skin      string `json:"skin"`
+	Backdrop  string `json:"backdrop"` // a premade background, or "custom"
+	Picture   string `json:"picture"`  // the uploaded picture or GIF behind the blocks
+	Dim       int    `json:"dim"`
 }
 
 // Store keeps every script as its own file, so one damaged file can't lose the others.
@@ -96,7 +101,7 @@ func (s *Store) List() []Script {
 	out := []Script{}
 	for _, f := range files {
 		if sc, err := s.read(strings.TrimSuffix(filepath.Base(f), ".json")); err == nil {
-			sc.Workspace = nil
+			sc.Workspace, sc.Screens = nil, nil
 			out = append(out, sc)
 		}
 	}
@@ -104,10 +109,10 @@ func (s *Store) List() []Script {
 	return out
 }
 
-func (s *Store) Create(name string, ws json.RawMessage) (Script, error) {
+func (s *Store) Create(name string, ws, screens json.RawMessage) (Script, error) {
 	b := make([]byte, 6)
 	rand.Read(b)
-	sc := Script{ID: hex.EncodeToString(b), Name: name, Workspace: ws}
+	sc := Script{ID: hex.EncodeToString(b), Name: name, Workspace: ws, Screens: screens}
 	return sc, s.Save(&sc)
 }
 

@@ -9,6 +9,8 @@
   <button id="update" hidden>Update</button>
   <button id="undo" class="plain" title="Undo (Ctrl+Z)">Undo</button>
   <button id="redo" class="plain" title="Redo (Ctrl+Y)">Redo</button>
+  <button id="screens" class="plain">Mini screens</button>
+  <button id="look" class="plain">Look</button>
   <button id="code" class="plain" aria-pressed="true">Code</button>
   <button id="settings" class="plain">Settings</button>
   <button id="run"><span id="runlabel">Start</span><kbd id="runkey">F6</kbd></button>
@@ -20,7 +22,7 @@
     <div class="navfoot"><button id="new" class="solid">New script</button>
     <button id="import" class="plain">Import from file</button></div>
   </nav>
-  <section id="editor" aria-label="Blocks"></section>
+  <section id="stage" aria-label="Blocks"><div id="backdrop"></div><div id="editor"></div></section>
   <aside id="codepane" aria-label="Code"><h2>Code</h2><ol id="lines"></ol></aside>
 </main>
 <footer id="foot" role="status"><i></i><span id="msg">Drag blocks from the left and snap them under a yellow block.</span></footer>

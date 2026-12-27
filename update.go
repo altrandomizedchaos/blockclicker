@@ -19,7 +19,7 @@ import (
 )
 
 // version is this build's version. release.sh compares it with what's published.
-const version = "1.2.0"
+const version = "1.3.0"
 
 // updateFeed is the small file that names the newest version.
 const updateFeed = "https://raw.githubusercontent.com/altrandomizedchaos/blockclicker/updates/latest.json"

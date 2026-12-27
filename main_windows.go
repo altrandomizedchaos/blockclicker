@@ -235,6 +235,7 @@ func main() {
 		alert("Could not open your scripts folder: " + err.Error())
 		return
 	}
+	be.host = StartScreenHost(app.screens)
 	defer app.engine.Stop()
 	exe, err := os.Executable()
 	if err != nil {
@@ -270,6 +271,7 @@ func main() {
 		return
 	}
 	w := &window{web: edge.NewChromium()}
+	w.web.AdditionalBrowserArgs = []string{"--autoplay-policy=no-user-gesture-required"} // scripts started with a key may play sounds
 	w.web.DataPath = filepath.Join(os.Getenv("LOCALAPPDATA"), appName, "WebView2")
 	w.web.SetErrorCallback(func(err error) {
 		app.engine.Stop() // the library exits after this, so let go of every key first

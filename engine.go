@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"math"
 	"math/rand"
 	"strconv"
@@ -28,7 +29,9 @@ type Backend interface {
 	OverSelf() bool
 	OwnsPoint(x, y int) bool
 	Capture() Shot
+	Grab(cx, cy, w, h int) *image.RGBA
 	Dot(show bool, x, y int)
+	Screen() (x, y, w, h int) // the main monitor
 	SelfFocused() bool
 }
 
@@ -43,14 +46,16 @@ type Node struct {
 }
 
 type Hat struct {
-	ID   string  `json:"id"`
-	Kind string  `json:"kind"` // "start" or "key"
-	Key  string  `json:"key"`
-	Body []*Node `json:"body"`
+	ID     string  `json:"id"`
+	Kind   string  `json:"kind"` // "start", "key" or "button"
+	Key    string  `json:"key"`  // the key, or the text on a mini screen button
+	Screen string  `json:"screen"`
+	Body   []*Node `json:"body"`
 }
 
 type Program struct {
-	Hats []Hat `json:"hats"`
+	Hats    []Hat    `json:"hats"`
+	Screens []Design `json:"screens"`
 }
 
 type Event struct {
@@ -70,6 +75,8 @@ type Engine struct {
 	noStart  bool // set while the UI is asking the user to press a key
 	picking  bool
 	startKey uint16
+	screens  *Screens
+	sound    func(ctx context.Context, wait bool, data map[string]any) // plays in the editor window
 
 	inMu     sync.Mutex
 	heldKeys map[uint16]int
@@ -160,8 +167,13 @@ func (e *Engine) setState(s string, extra map[string]any) {
 func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Program, countdown int, done chan struct{}) {
 	defer close(done)
 	defer cancel()
+	stopped := false
 	defer func() {
 		e.releaseAll()
+		e.screens.Reset(nil)
+		if stopped {
+			e.sound(context.Background(), false, map[string]any{"op": "stop"})
+		}
 		e.mu.Lock()
 		e.stop = nil
 		e.mu.Unlock()
@@ -170,12 +182,15 @@ func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Progra
 	for i := countdown; i > 0; i-- {
 		e.setState("countdown", map[string]any{"left": i})
 		if !sleep(ctx, time.Second) {
+			stopped = true
 			return
 		}
 	}
+	e.screens.Reset(prog.Screens)
+	e.sound(ctx, false, map[string]any{"op": "volume", "n": 100})
 	e.setState("running", nil)
 
-	r := &runner{e: e, ctx: ctx, cancel: cancel, vars: map[string]any{}, active: map[string]string{}, images: map[string]*picture{}, t0: time.Now()}
+	r := &runner{e: e, ctx: ctx, cancel: cancel, vars: map[string]any{}, active: map[string]string{}, lists: map[string][]any{}, images: map[string]*picture{}, t0: time.Now()}
 	var hl sync.WaitGroup
 	hl.Add(1)
 	hlStop := make(chan struct{})
@@ -194,13 +209,23 @@ func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Progra
 			go func() { defer wg.Done(); r.keyHat(h) }()
 			continue
 		}
+		if h.Kind == "button" {
+			listening = true
+			wg.Add(1)
+			go func() { defer wg.Done(); r.buttonHat(h) }()
+			continue
+		}
 		wg.Add(1)
 		go func() { defer wg.Done(); r.stack(h) }()
 	}
 	if listening {
-		e.log("info", "Listening for your key blocks. Press Stop when you're done.")
+		e.log("info", "Waiting for your keys or buttons. Press Stop when you're done.")
 	}
 	wg.Wait()
+	// A mini screen stays up until the person stops the script or a block hides it.
+	for e.screens.AnyShown() && sleep(ctx, 50*time.Millisecond) {
+	}
+	stopped = ctx.Err() != nil
 	close(hlStop)
 	hl.Wait()
 }
@@ -300,6 +325,7 @@ type runner struct {
 
 	mu     sync.Mutex
 	vars   map[string]any
+	lists  map[string][]any
 	active map[string]string
 	t0     time.Time
 	warned bool
@@ -466,7 +492,7 @@ func (r *runner) blocked(byFocus bool) bool {
 			if byFocus {
 				r.e.log("warn", "Key presses are skipped while this window is in front. Click into the program you want to control.")
 			} else {
-				r.e.log("warn", "Clicks are skipped while the pointer is over this window. Move it onto the program you want to click.")
+				r.e.log("warn", "Clicks are skipped while the pointer is over this window or a mini screen. Move it onto the program you want to click.")
 			}
 		}
 		sleep(r.ctx, 10*time.Millisecond)
@@ -668,6 +694,9 @@ func (r *runner) exec(hat string, n *Node) signal {
 		r.vars[f["VAR"]] = toNum(r.vars[f["VAR"]]) + d
 		r.mu.Unlock()
 	default:
+		if r.more(n) {
+			break
+		}
 		e.log("warn", "This version doesn't know the block “"+n.Op+"”, so it was skipped.")
 	}
 	if r.ctx.Err() != nil {
@@ -809,7 +838,7 @@ func (r *runner) val(n *Node, name string) any {
 	case "join":
 		return toStr(r.val(c, "A")) + toStr(r.val(c, "B"))
 	}
-	return nil
+	return r.moreVal(c)
 }
 
 func asNum(v any) (float64, bool) {

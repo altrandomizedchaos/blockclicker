@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -52,6 +53,7 @@ type winBackend struct {
 	self    atomic.Uintptr // the editor window
 	dotOnce sync.Once
 	dot     uintptr
+	host    *ScreenHost
 }
 
 func (b *winBackend) mouse(flags uint32, dx, dy int32, data uint32) {
@@ -146,15 +148,16 @@ func (b *winBackend) Pixel(x, y int) (uint8, uint8, uint8) {
 }
 
 func (b *winBackend) OverSelf() bool {
-	self := b.self.Load()
-	if self == 0 {
-		return false
-	}
-	var p point
-	pGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
-	h, _, _ := pWindowFromPoint.Call(*(*uintptr)(unsafe.Pointer(&p)))
-	root, _, _ := pGetAncestor.Call(h, 2)
-	return root == self
+	x, y := b.CursorPos()
+	return b.host != nil && b.host.s.Covers(x, y) || b.OwnsPoint(x, y)
+}
+
+func (b *winBackend) Grab(cx, cy, w, h int) *image.RGBA { return grab(cx, cy, w, h) }
+
+func (b *winBackend) Screen() (x, y, w, h int) {
+	w1, _, _ := pGetSystemMetrics.Call(0)
+	h1, _, _ := pGetSystemMetrics.Call(1)
+	return 0, 0, int(w1), int(h1)
 }
 
 func (b *winBackend) SelfFocused() bool {

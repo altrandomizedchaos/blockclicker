@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -11,11 +12,13 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"io/fs"
 	"math"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -49,6 +52,9 @@ type App struct {
 	lastSeen time.Time
 	picking  bool
 	upd      *Updater
+	screens  *Screens
+	waits    map[string]chan struct{} // sounds that a script is waiting for
+	waitNo   int
 	relaunch func() error // starts the freshly installed version
 }
 
@@ -59,11 +65,43 @@ func NewApp(dir string, be Backend) (*App, error) {
 	}
 	b := make([]byte, 16)
 	rand.Read(b)
-	a := &App{store: st, be: be, win: noWindow{}, token: hex.EncodeToString(b), subs: map[chan Event]bool{}, lastSeen: time.Now()}
+	a := &App{store: st, be: be, win: noWindow{}, token: hex.EncodeToString(b), subs: map[chan Event]bool{}, waits: map[string]chan struct{}{}, lastSeen: time.Now()}
 	a.engine = NewEngine(be, a.emit)
+	a.screens = NewScreens(st.Asset, be.Grab, func(n, x, y int) {
+		a.emit(Event{"screenmoved", map[string]int{"n": n, "x": x, "y": y}})
+	})
+	a.engine.screens = a.screens
+	a.engine.sound = a.sound
 	a.engine.SetStartKey(st.Settings().StartKey)
 	go a.engine.HotkeyLoop(func(err error) { a.engine.log("warn", capital(err.Error())) })
 	return a, nil
+}
+
+// sound asks the editor window to play something, and can wait until it has finished.
+func (a *App) sound(ctx context.Context, wait bool, data map[string]any) {
+	if !wait {
+		a.emit(Event{"audio", data})
+		return
+	}
+	done := make(chan struct{})
+	a.mu.Lock()
+	if len(a.subs) == 0 { // nobody there to play it
+		a.mu.Unlock()
+		return
+	}
+	a.waitNo++
+	id := strconv.Itoa(a.waitNo)
+	a.waits[id] = done
+	a.mu.Unlock()
+	data["id"] = id
+	a.emit(Event{"audio", data})
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	a.mu.Lock()
+	delete(a.waits, id)
+	a.mu.Unlock()
 }
 
 func capital(s string) string {
@@ -105,18 +143,22 @@ func (a *App) Listen(port int) (string, error) {
 	return "http://" + a.addr + "/?t=" + a.token, nil
 }
 
+func (a *App) allowed(r *http.Request) bool {
+	tok := r.Header.Get("X-Token")
+	if tok == "" {
+		tok = r.URL.Query().Get("t")
+	}
+	return subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) == 1
+}
+
 // api only answers requests that carry this launch's secret, so web pages can't drive the mouse.
 func (a *App) api(h func(w http.ResponseWriter, r *http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := r.Header.Get("X-Token")
-		if tok == "" {
-			tok = r.URL.Query().Get("t")
-		}
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(a.token)) != 1 {
+		if !a.allowed(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, maxAsset)
 		v, err := h(w, r)
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
@@ -144,7 +186,7 @@ func (a *App) routes() http.Handler {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return nil, err
 		}
-		return a.store.Create(in.Name, in.Workspace)
+		return a.store.Create(in.Name, in.Workspace, in.Screens)
 	}))
 	m.HandleFunc("PUT /api/scripts/{id}", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in Script
@@ -229,6 +271,66 @@ func (a *App) routes() http.Handler {
 			return nil, fmt.Errorf("the new version would not start, so the old one was kept: %w", err)
 		}
 		go func() { time.Sleep(700 * time.Millisecond); a.win.Quit() }()
+		return ok, nil
+	}))
+	m.HandleFunc("POST /api/audio/done", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if ch := a.waits[r.URL.Query().Get("id")]; ch != nil {
+			delete(a.waits, r.URL.Query().Get("id"))
+			close(ch)
+		}
+		return ok, nil
+	}))
+	m.HandleFunc("POST /api/assets", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, fmt.Errorf("that file is too big. The limit is %d MB", maxAsset>>20)
+		}
+		id, err := a.store.AddAsset(b, r.URL.Query().Get("ext"))
+		return map[string]string{"id": id}, err
+	}))
+	m.HandleFunc("GET /api/assets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !a.allowed(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		b, err := a.store.Asset(r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(w, r, r.PathValue("id"), time.Time{}, bytes.NewReader(b))
+	})
+	m.HandleFunc("POST /api/screens/picture", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		d := defaultDesign(1)
+		if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+			return nil, err
+		}
+		if d.W > 1600 || d.H > 1200 {
+			k := min(1600/float64(d.W), 1200/float64(d.H))
+			d.W, d.H = int(float64(d.W)*k), int(float64(d.H)*k)
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, a.screens.Picture(d)); err != nil {
+			return nil, err
+		}
+		return map[string]string{"image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())}, nil
+	}))
+	m.HandleFunc("POST /api/screens/preview", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		d := defaultDesign(1)
+		if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+			return nil, err
+		}
+		if a.engine.State() != "idle" {
+			return nil, fmt.Errorf("stop the script first")
+		}
+		if r.URL.Query().Get("on") == "1" {
+			a.screens.Preview(d)
+		} else {
+			a.screens.Reset(nil)
+		}
 		return ok, nil
 	}))
 	m.HandleFunc("GET /api/events", a.events)

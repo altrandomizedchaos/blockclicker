@@ -1,7 +1,7 @@
 {
- "version": "1.4.0",
- "file": "BlockClicker-1.4.0.exe",
- "sha256": "eb5f3629210ab8dfb24e847ab0f459cf86cdc165c332eae2100836dbac2c150a",
- "size": 10719232,
- "notes": "- Preview: see what your code will do on a small pretend desktop, without touching your real mouse or keyboard\n- It shows the pointer, clicks, keys, messages and mini screens, with a list of everything the script did\n- It can use a picture of your real screen, so image and color blocks work too"
+ "version": "1.4.1",
+ "file": "BlockClicker-1.4.1.exe",
+ "sha256": "368decad2d383d56abaf1469fbdcc03ea71e98da41a8e245dd95d91d03cac1de",
+ "size": 10719744,
+ "notes": "- Variables and other blocks now fit into the x and y of the position inside click, move, glide and every other position block"
 }

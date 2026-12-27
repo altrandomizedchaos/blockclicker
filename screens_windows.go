@@ -103,15 +103,6 @@ func (h *ScreenHost) proc(hwnd, msg, wp, lp uintptr) uintptr {
 	return r
 }
 
-type frame struct {
-	n       int
-	m       *miniScreen
-	d       Design
-	img     *image.RGBA
-	live    bool
-	changed bool
-}
-
 func (h *ScreenHost) tick() {
 	now := time.Now()
 	h.mu.Lock()
@@ -121,29 +112,10 @@ func (h *ScreenHost) tick() {
 	}
 	h.mu.Unlock()
 
-	var show []frame
-	s := h.s
-	s.mu.Lock()
-	for n, m := range s.list {
-		if n >= fxBase && now.After(m.until) {
-			delete(s.list, n)
-			continue
-		}
-		if !m.shown {
-			continue
-		}
-		f := frame{n: n, m: m, d: m.Design}
+	show := h.s.shots(func(n int, m *miniScreen, dirty bool) bool {
 		w := have[n]
-		if w == nil || w.from != m || m.dirty || (!w.next.IsZero() && now.After(w.next)) {
-			f.img, f.changed = s.render(m)
-			for _, it := range m.items {
-				f.live = f.live || it.Kind == "view"
-			}
-			m.dirty = false
-		}
-		show = append(show, f)
-	}
-	s.mu.Unlock()
+		return w == nil || w.from != m || dirty || !w.next.IsZero() && now.After(w.next)
+	})
 
 	for _, f := range show {
 		w := have[f.n]

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -167,15 +168,57 @@ func (s *Screens) AnyShown() bool {
 }
 
 // Covers reports whether a mini screen that catches clicks lies over x, y. They are always on top.
-func (s *Screens) Covers(x, y int) bool {
+func (s *Screens) Covers(x, y int) bool { return s.At(x, y) > 0 }
+
+// At returns the number of the mini screen that would catch a click at x, y, or 0.
+func (s *Screens) At(x, y int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, m := range s.list {
-		if m.shown && !m.Through && x >= m.X && y >= m.Y && x < m.X+m.W && y < m.Y+m.H {
-			return true
+	hit := 0
+	for n, m := range s.list {
+		if m.shown && !m.Through && n > hit && x >= m.X && y >= m.Y && x < m.X+m.W && y < m.Y+m.H {
+			hit = n
 		}
 	}
-	return false
+	return hit
+}
+
+// frame is one mini screen as it should appear now. img is nil when nothing changed.
+type frame struct {
+	n       int
+	m       *miniScreen
+	d       Design
+	img     *image.RGBA
+	live    bool // it shows a live view
+	changed bool // it will change again by itself
+}
+
+// shots lists every visible mini screen and effect, drawing those that redraw asks for.
+func (s *Screens) shots(redraw func(n int, m *miniScreen, dirty bool) bool) []frame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	var show []frame
+	for n, m := range s.list {
+		if n >= fxBase && now.After(m.until) {
+			delete(s.list, n)
+			continue
+		}
+		if !m.shown {
+			continue
+		}
+		f := frame{n: n, m: m, d: m.Design}
+		if redraw(n, m, m.dirty) {
+			f.img, f.changed = s.render(m)
+			for _, it := range m.items {
+				f.live = f.live || it.Kind == "view"
+			}
+			m.dirty = false
+		}
+		show = append(show, f)
+	}
+	sort.Slice(show, func(i, j int) bool { return show[i].n < show[j].n })
+	return show
 }
 
 func (m *miniScreen) put(it *Item) {

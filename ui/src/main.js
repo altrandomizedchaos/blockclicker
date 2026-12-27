@@ -1,6 +1,7 @@
 import { Blockly, hooks, toolbox, templates, compile, toLines, listDrawer, PREMADE } from './blocks.js';
 import { SKINS, BACKDROPS, theme, swatch } from './looks.js';
 import * as sound from './sound.js';
+import { createPreview } from './preview.js';
 import { GROUPS, label, fromEvent } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
@@ -293,6 +294,7 @@ async function openScript(id) {
   const mine = ++opening;
   if (current) await save();
   if (state !== 'idle') await api('POST', 'stop');
+  await preview.stop();
   const s = await api('GET', 'scripts/' + id);
   if (mine !== opening) return; // another script was clicked meanwhile
   if (dirty) await save();
@@ -647,7 +649,7 @@ function offerUpdate() {
   if (!update) return;
   $('update').hidden = false;
   // Never interrupt a running script or something the person is in the middle of.
-  if (asked === update.version || state !== 'idle' || dlgDone || ws.isDragging() || !document.body.dataset.ready) return;
+  if (asked === update.version || state !== 'idle' || preview.running || dlgDone || ws.isDragging() || !document.body.dataset.ready) return;
   askUpdate();
 }
 async function askUpdate() {
@@ -673,10 +675,22 @@ async function askUpdate() {
 }
 $('update').onclick = askUpdate;
 
+// ---- preview ----
+const LOOKS = /"op":"(pixel_is|find_image|image_visible|scr_view)"/;
+const preview = createPreview({ api, onError: oops, onMark: mark,
+  async start() {
+    if (state !== 'idle') throw new Error('stop the script first');
+    Blockly.hideChaff();
+    program = { ...compile(ws), screens: current ? current.screens : [] };
+    await sync();
+    return LOOKS.test(JSON.stringify(program));
+  } });
+
 function listen() {
   const es = new EventSource('/api/events?t=' + token);
   es.onmessage = (m) => {
     const { type, data } = JSON.parse(m.data);
+    if (type === 'sim') preview.handle(data);
     if (type === 'state') setState(data);
     if (type === 'active') mark(data);
     if (type === 'update') { update = data; offerUpdate(); }

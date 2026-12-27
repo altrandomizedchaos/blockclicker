@@ -76,6 +76,7 @@ type Engine struct {
 	picking  bool
 	startKey uint16
 	screens  *Screens
+	preempt  func() bool                                               // lets the start/stop key end a preview instead of starting for real
 	sound    func(ctx context.Context, wait bool, data map[string]any) // plays in the editor window
 
 	inMu     sync.Mutex
@@ -287,7 +288,9 @@ func (e *Engine) HotkeyLoop(countdownErr func(error)) {
 		e.mu.Unlock()
 		now := e.userDown(vk)
 		if now && !was {
-			if st != "idle" {
+			if e.preempt != nil && e.preempt() {
+				// the preview was stopped
+			} else if st != "idle" {
 				e.Stop()
 			} else if !no {
 				if err := e.Start(0); err != nil {

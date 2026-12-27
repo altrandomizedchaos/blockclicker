@@ -53,6 +53,7 @@ type App struct {
 	picking  bool
 	upd      *Updater
 	screens  *Screens
+	sim      *Sim
 	waits    map[string]chan struct{} // sounds that a script is waiting for
 	waitNo   int
 	relaunch func() error // starts the freshly installed version
@@ -72,6 +73,14 @@ func NewApp(dir string, be Backend) (*App, error) {
 	})
 	a.engine.screens = a.screens
 	a.engine.sound = a.sound
+	a.sim = NewSim(st.Asset, a.emit, func(e *Engine) { e.sound = a.sound })
+	a.engine.preempt = func() bool {
+		if a.sim.engine.State() == "idle" {
+			return false
+		}
+		a.sim.engine.Stop()
+		return true
+	}
 	a.engine.SetStartKey(st.Settings().StartKey)
 	go a.engine.HotkeyLoop(func(err error) { a.engine.log("warn", capital(err.Error())) })
 	return a, nil
@@ -118,7 +127,7 @@ func (a *App) emit(ev Event) {
 		select {
 		case ch <- ev:
 		default:
-			if ev.Type == "state" { // never lose a state change: drop the oldest message instead
+			if ev.Type == "state" || ev.Type == "sim" { // never lose a state change: drop the oldest message instead
 				select {
 				case <-ch:
 				default:
@@ -228,6 +237,7 @@ func (a *App) routes() http.Handler {
 		return ok, err
 	}))
 	m.HandleFunc("POST /api/run", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		a.sim.engine.Stop()
 		return ok, a.engine.Start(a.store.Settings().Countdown)
 	}))
 	m.HandleFunc("POST /api/stop", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -330,6 +340,60 @@ func (a *App) routes() http.Handler {
 			a.screens.Preview(d)
 		} else {
 			a.screens.Reset(nil)
+		}
+		return ok, nil
+	}))
+	m.HandleFunc("POST /api/sim/open", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		// ?screen=1 uses a picture of the real screen, 0 a plain desktop, nothing keeps what was there
+		pic := r.URL.Query().Get("screen")
+		if pic == "" && a.sim.Ready() {
+			return a.sim.Desktop(), nil
+		}
+		a.sim.engine.Stop()
+		var main [4]int
+		main[0], main[1], main[2], main[3] = a.be.Screen()
+		if pic == "1" {
+			done, err := a.borrow()
+			if err != nil {
+				return nil, err
+			}
+			defer done()
+			a.win.Minimize()
+			time.Sleep(500 * time.Millisecond)
+			defer a.win.Restore()
+		}
+		a.sim.Use(a.be.Capture(), main, pic == "1")
+		return a.sim.Desktop(), nil
+	}))
+	m.HandleFunc("POST /api/sim/start", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if a.engine.State() != "idle" {
+			return nil, fmt.Errorf("stop the script first")
+		}
+		if !a.sim.Ready() {
+			return nil, fmt.Errorf("the preview isn't open")
+		}
+		a.sim.engine.Stop()
+		a.engine.mu.Lock()
+		p := a.engine.program
+		a.engine.mu.Unlock()
+		return ok, a.sim.Start(p)
+	}))
+	m.HandleFunc("POST /api/sim/stop", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		a.sim.engine.Stop()
+		return ok, nil
+	}))
+	m.HandleFunc("POST /api/sim/input", a.api(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Kind, Code string
+			X, Y       int
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			return nil, err
+		}
+		if in.Kind == "keydown" || in.Kind == "keyup" {
+			a.sim.UserKey(in.Code, in.Kind == "keydown")
+		} else {
+			a.sim.Mouse(in.Kind, in.X, in.Y)
 		}
 		return ok, nil
 	}))

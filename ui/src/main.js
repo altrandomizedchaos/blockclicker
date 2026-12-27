@@ -188,10 +188,27 @@ hooks.choosePicture = async (now) => {
 };
 
 // ---- the block editor ----
+// Blockly lets nothing be dropped into a placeholder block, such as the position inside "click at".
+// Allow it, and turn the placeholder into a normal block once something sits in it.
+class Checker extends Blockly.ConnectionChecker {
+  canConnectWithReason(a, b, dragging, distance) {
+    const why = super.canConnectWithReason(a, b, dragging, distance);
+    if (why !== Blockly.Connection.REASON_SHADOW_PARENT) return why;
+    if (!this.doTypeChecks(a, b)) return Blockly.Connection.REASON_CHECKS_FAILED;
+    return dragging && !this.doDragChecks(a, b, distance || 0) ? Blockly.Connection.REASON_DRAG_CHECKS_FAILED : Blockly.Connection.CAN_CONNECT;
+  }
+}
 const ws = Blockly.inject('editor', {
+  plugins: { connectionChecker: Checker },
   toolbox, theme: theme('classic'), renderer: 'zelos', media: 'media/', trashcan: true, sounds: false,
   zoom: { controls: true, wheel: false, startScale: 0.85, maxScale: 1.6, minScale: 0.4 },
   move: { scrollbars: true, drag: true, wheel: true },
+});
+ws.addChangeListener((e) => {
+  if (e.type !== Blockly.Events.BLOCK_MOVE || !e.newParentId) return;
+  const b = ws.getBlockById(e.blockId);
+  if (!b || b.isShadow()) return;
+  for (let p = b.getParent(); p && p.isShadow(); p = p.getParent()) p.setShadow(false);
 });
 ws.registerToolboxCategoryCallback('LISTS', listDrawer);
 ws.registerButtonCallback('newlist', () => Blockly.Variables.createVariableButtonHandler(ws, (name) => {

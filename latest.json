@@ -1,7 +1,7 @@
 {
- "version": "1.2.0",
- "file": "BlockClicker-1.2.0.exe",
- "sha256": "bb1f5dafa2ed82df0391841ce11936b2234b34385418a612e18b20ccdc00fc31",
- "size": 9622016,
- "notes": "First version that updates itself."
+ "version": "1.3.0",
+ "file": "BlockClicker-1.3.0.exe",
+ "sha256": "cf8fabed1985a5a24353e4e678d33aa9751d72e8db4cebb5ce9455fd59a31b2d",
+ "size": 10648064,
+ "notes": "- Mini screens: small floating windows with their own designer, buttons, bars, pictures and a live view of your screen\n- Lists\n- Sounds, notes and speech, including your own sound files\n- Pop-up notes, big text, circles and screen flashes\n- Block skins and backgrounds, including your own picture or GIF"
 }

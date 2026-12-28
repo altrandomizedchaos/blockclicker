@@ -1,7 +1,7 @@
 {
- "version": "1.5.0",
- "file": "BlockClicker-1.5.0.exe",
- "sha256": "1bc0b2b9aed80fb02560fa8aab2677ddd82e6a11dbc4e50961619d3cce9f9594",
- "size": 12042240,
- "notes": "- Type a number or text straight into \"set variable\"\n- About 100 new blocks: many operators and text blocks, plus more for variables, lists, mouse and loops\n- 21 new backgrounds, 15 fonts, text effects, and new shapes, borders, gradients and title bars for mini screens\n- Scripts run much faster, and images are found about twice as fast\n- Experimental 3D tracking: turn it on in Settings"
+ "version": "1.6.0",
+ "file": "BlockClicker-1.6.0.exe",
+ "sha256": "f6c32baf36a4d436623d2acc69aa0af9cd005de43c62f6fc8bb05c3c7afc145c",
+ "size": 12061696,
+ "notes": "- 17 animated backgrounds and 9 animated block skins, in Look\n- Look now has a Normal and an Animated section for both\n- Choose how fast animations move, or hold them still"
 }

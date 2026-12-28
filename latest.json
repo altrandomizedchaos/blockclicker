@@ -1,7 +1,7 @@
 {
- "version": "1.4.1",
- "file": "BlockClicker-1.4.1.exe",
- "sha256": "368decad2d383d56abaf1469fbdcc03ea71e98da41a8e245dd95d91d03cac1de",
- "size": 10719744,
- "notes": "- Variables and other blocks now fit into the x and y of the position inside click, move, glide and every other position block"
+ "version": "1.5.0",
+ "file": "BlockClicker-1.5.0.exe",
+ "sha256": "1bc0b2b9aed80fb02560fa8aab2677ddd82e6a11dbc4e50961619d3cce9f9594",
+ "size": 12042240,
+ "notes": "- Type a number or text straight into \"set variable\"\n- About 100 new blocks: many operators and text blocks, plus more for variables, lists, mouse and loops\n- 21 new backgrounds, 15 fonts, text effects, and new shapes, borders, gradients and title bars for mini screens\n- Scripts run much faster, and images are found about twice as fast\n- Experimental 3D tracking: turn it on in Settings"
 }

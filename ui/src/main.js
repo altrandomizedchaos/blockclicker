@@ -1,5 +1,7 @@
 import { Blockly, hooks, toolbox, templates, compile, toLines, listDrawer, varDrawer, valueBox, PREMADE } from './blocks.js';
-import { SKINS, BACKDROPS, theme, swatch } from './looks.js';
+import { SKINS, BACKDROPS, ALIVE, SCENES, COLORS, SAMPLE, theme, swatch } from './looks.js';
+import { motion, play } from './motion.js';
+import { wear, sample } from './alive.js';
 import * as sound from './sound.js';
 import { createPreview } from './preview.js';
 import { createTracking } from './track.js';
@@ -593,42 +595,77 @@ function screenMoved(m) {
 
 // ---- skins and backgrounds ----
 const backUrl = (name, w, h) => `/api/back/${name}?w=${w}&h=${h}&t=${token}`;
+const isGif = (id) => /\.gif$/i.test((id || '').split('|')[0]);
+const SPEEDS = [['Slow', 'slow', 0.45], ['Normal', '', 1], ['Fast', 'fast', 2], ['Hold still', 'still', 0]];
+const under = (id, w, h) => { const b = SCENES[id] ? SCENES[id].base : id; return PREMADE.some((x) => x[1] === b) ? `url("${backUrl(b, w, h)}") center/cover` : b; };
+motion.busy(() => state !== 'idle');
 function applyLook(l = settings) {
-  const skin = SKINS[l.skin] ? l.skin : 'classic', back = BACKDROPS[l.backdrop] || BACKDROPS.dots, own = l.backdrop === 'custom' && l.picture;
+  const skin = SKINS[l.skin] ? l.skin : 'classic', own = l.backdrop === 'custom' && l.picture, id = BACKDROPS[l.backdrop] ? l.backdrop : 'dots', box = $('backdrop');
   if (ws.getTheme().name !== 'bc_' + skin) ws.setTheme(theme(skin));
   document.body.className = document.body.className.replace(/\bskin-\w+/g, '').trim() + ' skin-' + skin;
-  const url = own ? assetUrl(l.picture) : backUrl(BACKDROPS[l.backdrop] ? l.backdrop : 'dots', Math.min(2560, Math.round(screen.width * devicePixelRatio) || 1600), Math.min(1600, Math.round(screen.height * devicePixelRatio) || 900));
-  if (applyLook.url !== url) { applyLook.url = url; $('backdrop').style.background = `url("${url}") center/cover`; }
-  $('backdrop').style.setProperty('--dim', own || back.dark ? (l.dim || 0) / 100 : 0);
+  wear(skin, COLORS, () => ws.isDragging());
+  motion.speed((SPEEDS.find((x) => x[1] === (l.motion || '')) || SPEEDS[1])[2]);
+  const css = own ? `url("${assetUrl(l.picture)}") center/cover` : under(id, Math.min(2560, Math.round(screen.width * devicePixelRatio) || 1600), Math.min(1600, Math.round(screen.height * devicePixelRatio) || 900));
+  if (applyLook.css !== css) { applyLook.css = css; box.style.background = css; }
+  const scene = own ? '' : SCENES[id] ? id : '';
+  if (applyLook.scene !== scene) {
+    if (applyLook.stop) applyLook.stop();
+    applyLook.scene = scene; applyLook.stop = null; box.replaceChildren();
+    if (scene) {
+      const c = el('canvas'); box.append(c);
+      applyLook.stop = play(c, SCENES[scene], () => { const w = box.clientWidth, h = box.clientHeight, k = Math.min(1, 1600 / w || 1); return [w * k, h * k]; });
+    }
+  }
+  box.style.setProperty('--dim', own || BACKDROPS[id].dark ? (l.dim || 0) / 100 : 0);
 }
 $('look').onclick = async () => {
   const was = { ...settings }, l = { ...settings, skin: settings.skin || 'classic', backdrop: settings.backdrop || 'dots' };
-  let note = '';
+  let note = '', stops = [];
   for (;;) {
-    const act = await openDialog((done) => {
-      const skins = el('div', { className: 'looks' }), backs = el('div', { className: 'looks backs' });
-      const pick = (box, me) => { for (const x of box.children) x.classList.toggle('on', x === me); applyLook(l); };
-      for (const [id, s] of Object.entries(SKINS)) {
-        const t = btn('', 'tile' + (id === l.skin ? ' on' : ''), () => { l.skin = id; pick(skins, t); });
-        t.append(el('span', { className: 'chips' }, ...swatch(id).map((c) => { const i = el('i'); i.style.cssText = `background:${c.fill};border-color:${c.line}`; return i; })), s.name);
-        skins.append(t);
-      }
-      const back = (id, name, css) => { const t = btn('', 'tile' + (id === l.backdrop ? ' on' : ''), () => { l.backdrop = id; pick(backs, t); }), i = el('span', { className: 'scene' }); i.style.background = css; t.append(i, name); backs.append(t); };
-      for (const [id, b] of Object.entries(BACKDROPS)) back(id, b.name, `url("${backUrl(id, 240, 100)}") center/cover`);
-      if (l.picture) back('custom', 'Yours', `url("${assetUrl(l.picture)}") center/cover`);
+    const act = await openDialog((done, box) => {
+      box.className = 'lookbox';
+      // Two sections, one shown at a time. It opens on the one that holds the current choice.
+      const sections = (title, cls, items, now, choose) => {
+        const boxes = [false, true].map(() => el('div', { className: 'looks ' + cls })), tabs = el('div', { className: 'turns', role: 'group', ariaLabel: title });
+        const show = (k) => boxes.forEach((b, i) => { b.hidden = i !== k; tabs.children[i].classList.toggle('on', i === k); tabs.children[i].setAttribute('aria-pressed', i === k); });
+        ['Normal', 'Animated'].forEach((name, i) => tabs.append(btn(name, 'ghost', () => show(i))));
+        for (const it of items) {
+          const t = btn('', 'tile' + (it.id === now ? ' on' : ''), () => { for (const b of boxes) for (const x of b.children) x.classList.toggle('on', x === t); choose(it.id); applyLook(l); });
+          t.append(it.pic, it.name); boxes[+it.moves].append(t);
+        }
+        show(+items.some((it) => it.id === now && it.moves));
+        return [el('div', { className: 'sect' }, el('h4', { textContent: title }), tabs), ...boxes];
+      };
+      const skins = Object.entries(SKINS).map(([id, s]) => {
+        let pic;
+        if (ALIVE[id]) { const [p, stop] = sample(id, SAMPLE); pic = p; stops.push(stop); } else pic = el('span', { className: 'chips' }, ...swatch(id).map((c) => { const i = el('i'); i.style.cssText = `background:${c.fill};border-color:${c.line}`; return i; }));
+        return { id, name: s.name, pic, moves: !!ALIVE[id] };
+      });
+      const scene = (css) => { const i = el('span', { className: 'scene' }); i.style.background = css; return i; };
+      const backs = Object.entries(BACKDROPS).map(([id, b]) => {
+        const pic = scene(under(id, 240, 100));
+        if (SCENES[id]) { const c = el('canvas'); pic.append(c); let first = true; stops.push(play(c, { draw: (...a) => { if (first || c.offsetParent) SCENES[id].draw(...a); first = false; } }, () => [240, 100])); }
+        return { id, name: b.name, pic, moves: !!SCENES[id] };
+      });
+      if (l.picture) backs.unshift({ id: 'custom', name: 'Yours', pic: scene(`url("${assetUrl(l.picture)}") center/cover`), moves: isGif(l.picture) });
       const dim = el('input', { type: 'range', min: 0, max: 80, value: l.dim || 0, ariaLabel: 'Darken the background' });
       dim.oninput = () => { l.dim = +dim.value; applyLook(l); };
-      return [el('h3', { textContent: 'Look' }), el('p', { textContent: note || 'This only changes how things look. Your scripts work the same.' }), el('h4', { textContent: 'Block skin' }), skins, el('h4', { textContent: 'Background' }), backs,
+      const pace = el('select', { id: 'motion', ariaLabel: 'Animation speed' }, ...SPEEDS.map(([t, v]) => el('option', { value: v, textContent: t })));
+      pace.value = l.motion || ''; pace.onchange = () => { l.motion = pace.value; applyLook(l); };
+      return [el('h3', { textContent: 'Look' }), el('p', { textContent: note || 'This only changes how things look. Your scripts work the same.' }),
+        ...sections('Block skins', 'skins', skins, l.skin, (id) => { l.skin = id; }), ...sections('Backgrounds', 'backs', backs, l.backdrop, (id) => { l.backdrop = id; }),
         el('div', { className: 'field' }, el('div', {}, 'Your own background', small('Any picture or GIF.')), btn('Choose a file…', 'ghost', () => done('file'))),
         el('div', { className: 'field' }, el('div', {}, 'Darken background', small('Makes blocks easier to see on a busy picture.')), dim),
+        el('div', { className: 'field' }, el('div', {}, 'Animation speed', small('Animations pause while a script runs in another program. Your own GIFs keep their speed.')), pace),
         row(btn('Cancel', 'ghost', () => done(null)), btn('Save', 'solid', () => done('save')))];
     });
+    stops.forEach((f) => f()); stops = [];
     if (act === 'file') {
       note = '';
       try { const p = await uploadPicture(); if (p) { l.picture = p; l.backdrop = 'custom'; applyLook(l); } } catch (e) { note = e.message; }
       continue;
     }
-    if (act === 'save') { Object.assign(settings, { skin: l.skin, backdrop: l.backdrop, picture: l.picture || '', dim: l.dim || 0 }); api('PUT', 'settings', settings).catch(oops); } else applyLook(was);
+    if (act === 'save') { Object.assign(settings, { skin: l.skin, backdrop: l.backdrop, picture: l.picture || '', dim: l.dim || 0, motion: l.motion || '' }); api('PUT', 'settings', settings).catch(oops); } else applyLook(was);
     return;
   }
 };

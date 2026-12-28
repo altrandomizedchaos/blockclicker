@@ -31,7 +31,8 @@ type Settings struct {
 	Backdrop  string `json:"backdrop"` // a premade background, or "custom"
 	Picture   string `json:"picture"`  // the uploaded picture or GIF behind the blocks
 	Dim       int    `json:"dim"`
-	Labs      bool   `json:"labs"` // experimental blocks
+	Motion    string `json:"motion,omitempty"` // how fast animations move: slow, fast, still, or empty for normal
+	Labs      bool   `json:"labs"`             // experimental blocks
 
 	Fov   float64 `json:"fov,omitempty"` // for 3D tracking
 	Speed float64 `json:"speed,omitempty"`

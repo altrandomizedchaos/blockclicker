@@ -3,12 +3,13 @@ import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
 import { label } from './keys.js';
 import { BUILTIN, noteNames } from './sound.js';
+import { moreBlocks, moreDrawers, moreList, variableDrawer, PREMADE, FITS } from './more.js';
 
 Blockly.setLocale(En);
 Object.assign(Blockly.Msg, { VARIABLES_SET: 'set %1 to %2', MATH_CHANGE_TITLE: 'change %1 by %2', NEW_VARIABLE: 'Make a variable' });
 
 // Things blocks need from the app; main.js fills these in.
-export const hooks = { chooseKey: null, dragSpot: null, choosePicture: null, chooseAsset: null, assetUrl: null };
+export const hooks = { chooseKey: null, dragSpot: null, choosePicture: null, chooseAsset: null, assetUrl: null, chooseWorld: null };
 
 export class FieldKey extends Blockly.Field {
   constructor(value, allowNone) { super(Blockly.Field.SKIP_SETUP); this.SERIALIZABLE = true; this.allowNone = !!allowNone; this.setValue(value); }
@@ -103,7 +104,17 @@ export class FieldPicture extends Blockly.Field {
 FieldPicture.prototype.CURSOR = 'pointer';
 Blockly.fieldRegistry.register('field_picture', FieldPicture);
 
-const BTN = { type: 'field_dropdown', name: 'BTN', options: [['left', 'left'], ['right', 'right'], ['middle', 'middle']] };
+// A saved 3D world, stored as "id|name".
+export class FieldWorld extends Blockly.Field {
+  constructor(value) { super(Blockly.Field.SKIP_SETUP); this.SERIALIZABLE = true; this.setValue(value || ''); }
+  static fromJson() { return new FieldWorld(''); }
+  getText_() { return this.getValue().split('|')[1] || 'choose'; }
+  showEditor_() { hooks.chooseWorld(this.getValue()).then((v) => { if (v && this.getSourceBlock()) this.setValue(v); }); }
+}
+FieldWorld.prototype.CURSOR = 'pointer';
+Blockly.fieldRegistry.register('field_world', FieldWorld);
+
+const BTN = { type: 'field_dropdown', name: 'BTN', options: [['left', 'left'], ['right', 'right'], ['middle', 'middle'], ['back', 'back'], ['forward', 'forward']] };
 const KEY = { type: 'field_key', name: 'KEY', key: 'Space' };
 const PINF = { type: 'field_dot', name: 'PIN' };
 const POS = (name) => ({ type: 'input_value', name, check: 'Position' });
@@ -161,11 +172,11 @@ expr('sensing', 'timer', 'timer', [], ['Number', 'String'], { tooltip: 'Seconds 
 stmt('sensing', 'reset_timer', 'reset timer', []);
 stmt('looks', 'say', 'show message %1', [num('TEXT')], { tooltip: 'Shows text in the bar at the bottom of this window.' });
 
-expr('ops', 'arith', '%1 %2 %3', [num('A'), { type: 'field_dropdown', name: 'OP', options: [['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['mod', '%']] }, num('B')], ['Number', 'String']);
+expr('ops', 'arith', '%1 %2 %3', [num('A'), { type: 'field_dropdown', name: 'OP', options: [['+', '+'], ['−', '-'], ['×', '*'], ['÷', '/'], ['mod', '%'], ['to the power', '^'], ['whole ÷', '//']] }, num('B')], ['Number', 'String']);
 expr('ops', 'random', 'pick random %1 to %2', [num('A'), num('B')], ['Number', 'String']);
 expr('ops', 'round', 'round %1', [num('A')], ['Number', 'String']);
-expr('ops', 'compare', '%1 %2 %3', [num('A'), { type: 'field_dropdown', name: 'OP', options: [['=', '='], ['<', '<'], ['>', '>']] }, num('B')], 'Boolean');
-expr('ops', 'logic', '%1 %2 %3', [bool('A'), { type: 'field_dropdown', name: 'OP', options: [['and', 'and'], ['or', 'or']] }, bool('B')], 'Boolean');
+expr('ops', 'compare', '%1 %2 %3', [num('A'), { type: 'field_dropdown', name: 'OP', options: [['=', '='], ['<', '<'], ['>', '>'], ['≤', '<='], ['≥', '>='], ['≠', '!=']] }, num('B')], 'Boolean');
+expr('ops', 'logic', '%1 %2 %3', [bool('A'), { type: 'field_dropdown', name: 'OP', options: [['and', 'and'], ['or', 'or'], ['one but not both', 'xor'], ['neither, nor', 'nor'], ['not both', 'nand']] }, bool('B')], 'Boolean');
 expr('ops', 'not', 'not %1', [bool('A')], 'Boolean');
 expr('ops', 'join', 'join %1 %2', [num('A'), num('B')], 'String');
 
@@ -173,15 +184,15 @@ const SCR = { type: 'field_dropdown', name: 'SCR', options: ['1', '2', '3', '4']
 const COL = (c) => ({ type: 'field_colour_box', name: 'COLOR', colour: c });
 const drop = (name, ...options) => ({ type: 'field_dropdown', name, options });
 const ass = (kind, name, value) => ({ type: 'field_asset', name, kind, value });
-export const PREMADE = [['dots', 'dots'], ['blueprint', 'grid'], ['night sky', 'night'], ['sunset', 'sunset'], ['ocean', 'ocean'], ['forest', 'forest'], ['aurora', 'aurora']];
+export { PREMADE };
 defs.push({ type: 'on_button', message0: 'when button %1 on %2 clicked', args0: [{ type: 'field_input', name: 'KEY', text: 'Button 1' }, SCR], nextStatement: null, style: 'events_blocks', tooltip: 'Runs each time you click that button on the mini screen. The name must match the button.' });
 const same = 'Drawing again with the same name replaces it, which is how you update or move it.';
-stmt('screen', 'scr_show', '%1 %2', [drop('DIR', ['show', 'show'], ['hide', 'hide']), SCR]);
+stmt('screen', 'scr_show', '%1 %2', [drop('DIR', ['show', 'show'], ['hide', 'hide'], ['show or hide', 'flip']), SCR]);
 stmt('screen', 'scr_print', 'print %1 on %2', [num('TEXT'), SCR], { tooltip: 'Adds a line. Old lines scroll away.' });
 stmt('screen', 'scr_text', 'write %1 on %2 named %3 \n x %4 y %5 size %6 %7', [num('TEXT'), SCR, num('NAME'), num('X'), num('Y'), num('SIZE'), COL('#ffffff')], { tooltip: same });
 stmt('screen', 'scr_button', 'put button %1 on %2 \n x %3 y %4 width %5 height %6 %7', [num('NAME'), SCR, num('X'), num('Y'), num('W'), num('H'), COL('#2f7de1')], { tooltip: 'Use "when button clicked" to make it do something.' });
 stmt('screen', 'scr_bar', 'bar %1 %% full on %2 named %3 \n x %4 y %5 width %6 height %7 %8', [num('N'), SCR, num('NAME'), num('X'), num('Y'), num('W'), num('H'), COL('#1fa35c')], { tooltip: same });
-stmt('screen', 'scr_shape', 'draw %1 on %2 named %3 \n x %4 y %5 width %6 height %7 %8', [drop('SHAPE', ['circle', 'circle'], ['ring', 'ring'], ['box', 'rect'], ['rounded box', 'round'], ['line', 'line']), SCR, num('NAME'), num('X'), num('Y'), num('W'), num('H'), COL('#f2b01e')], { tooltip: same });
+stmt('screen', 'scr_shape', 'draw %1 on %2 named %3 \n x %4 y %5 width %6 height %7 %8', [drop('SHAPE', ['circle', 'circle'], ['ring', 'ring'], ['box', 'rect'], ['rounded box', 'round'], ['line', 'line'], ['frame', 'frame'], ['triangle', 'triangle'], ['diamond', 'diamond'], ['hexagon', 'hexagon'], ['arrow', 'arrow'], ['cross', 'cross'], ['star', 'star'], ['heart', 'heart']), SCR, num('NAME'), num('X'), num('Y'), num('W'), num('H'), COL('#f2b01e')], { tooltip: same });
 stmt('screen', 'scr_pic', 'draw picture %1 on %2 named %3 \n x %4 y %5 width %6', [ass('image', 'PIC'), SCR, num('NAME'), num('X'), num('Y'), num('W')], { tooltip: 'GIFs play. ' + same });
 stmt('screen', 'scr_view', 'live view of %1 zoom %2 on %3 \n x %4 y %5 width %6 height %7', [POS('POS'), num('ZOOM'), SCR, num('X'), num('Y'), num('W'), num('H')], { tooltip: 'Shows what is happening around a place on your real screen. Run it again to look somewhere else.' });
 stmt('screen', 'scr_remove', 'remove %1 from %2', [num('NAME'), SCR]);
@@ -189,11 +200,11 @@ stmt('screen', 'scr_clear', 'clear %1', [SCR]);
 stmt('screen', 'scr_move', 'move corner of %1 to %2', [SCR, POS('POS')], { tooltip: 'Moves the top-left corner. Drag the dot to choose where.' });
 stmt('screen', 'scr_glide', 'glide %1 for %2 secs to %3', [SCR, num('SECS'), POS('POS')]);
 stmt('screen', 'scr_size', 'make %1 width %2 height %3', [SCR, num('W'), num('H')]);
-stmt('screen', 'scr_set', 'set %1 of %2 to %3', [drop('PROP', ['opacity %', 'opacity'], ['corner roundness', 'round'], ['border width', 'border'], ['print text size', 'text']), SCR, num('N')]);
-stmt('screen', 'scr_color', 'set %1 color of %2 to %3', [drop('PROP', ['background', 'back'], ['border', 'border'], ['print text', 'text']), SCR, COL('#1d2433')]);
+stmt('screen', 'scr_set', 'set %1 of %2 to %3', [drop('PROP', ['opacity %', 'opacity'], ['corner roundness', 'round'], ['border width', 'border'], ['print text size', 'text'], ['background darkness %', 'dim'], ['background blur', 'blur'], ['space around print text', 'pad']), SCR, num('N')]);
+stmt('screen', 'scr_color', 'set %1 color of %2 to %3', [drop('PROP', ['background', 'back'], ['border', 'border'], ['print text', 'text'], ['title bar', 'title']), SCR, COL('#1d2433')]);
 stmt('screen', 'scr_back', 'set background of %1 to %2', [SCR, drop('BACK', ...PREMADE)]);
-stmt('screen', 'scr_backpic', 'set background of %1 to picture %2', [SCR, ass('image', 'PIC')], { tooltip: 'Pictures and GIFs both work.' });
-stmt('screen', 'scr_option', 'turn %1 %2 for %3', [drop('ON', ['on', 'on'], ['off', 'off']), drop('PROP', ['dragging with the mouse', 'drag'], ['clicking through', 'through']), SCR], { tooltip: 'With clicking through on, clicks go to whatever is behind the mini screen.' });
+stmt('screen', 'scr_backpic', 'set background of %1 to picture %2 and %3', [SCR, ass('image', 'PIC'), drop('FIT', ...FITS)], { tooltip: 'Pictures and GIFs both work.' });
+stmt('screen', 'scr_option', 'turn %1 %2 for %3', [drop('ON', ['on', 'on'], ['off', 'off']), drop('PROP', ['dragging with the mouse', 'drag'], ['clicking through', 'through'], ['a close button', 'close']), SCR], { tooltip: 'With clicking through on, clicks go to whatever is behind the mini screen.' });
 expr('screen', 'scr_get', '%1 of %2', [drop('PROP', ['x', 'x'], ['y', 'y'], ['width', 'w'], ['height', 'h']), SCR], ['Number', 'String']);
 expr('screen', 'scr_is', '%1 %2 ?', [drop('WHAT', ['mouse is over', 'mouse'], ['showing', 'shown']), SCR], 'Boolean');
 
@@ -224,25 +235,30 @@ expr('lists', 'list_index', 'place of %1 in %2', [num('ITEM'), LIST], ['Number',
 expr('lists', 'list_length', 'length of %1', [LIST], ['Number', 'String']);
 expr('lists', 'list_has', '%1 contains %2 ?', [LIST, num('ITEM')], 'Boolean');
 
-delete Blockly.Blocks.text;
+moreBlocks({ stmt, expr, num, bool, POS, DO, drop, COL, SCR, LIST, BTN, VALUE: num });
+expr('ops', 'value', '%1', [{ type: 'field_input', name: 'TEXT', text: '' }], null, { tooltip: 'Type a number or any text.' });
+for (const t of ['text', 'text_length', 'text_count', 'text_replace']) delete Blockly.Blocks[t];
 expr('ops', 'text', '%1', [{ type: 'field_input', name: 'TEXT', text: '' }], 'String');
 Blockly.defineBlocksWithJsonArray(defs.map((d) => { if (d.nextStatement === undefined) delete d.nextStatement; return d; }));
 
 const N = (n) => ({ shadow: { type: 'math_number', fields: { NUM: n } } });
 const T = (t) => ({ shadow: { type: 'text', fields: { TEXT: t } } });
+const U = (t) => ({ shadow: { type: 'value', fields: { TEXT: t } } });
 const P = (x, y) => ({ shadow: { type: 'position', inputs: { X: N(x), Y: N(y) } } });
 const b = (type, inputs, fields) => ({ kind: 'block', type, ...(inputs && { inputs }), ...(fields && { fields }) });
 const cat = (name, key, contents) => ({ kind: 'category', name, categorystyle: key + '_cat', contents });
-export const toolbox = {
+const more = moreDrawers({ N, T, P, U, b });
+export const valueBox = U('').shadow;
+export const toolbox = (labs) => ({
   kind: 'categoryToolbox',
   contents: [
     cat('Events', 'events', [b('on_start'), b('on_key', null, { KEY: 'KeyE' })]),
-    cat('Mouse', 'mouse', [b('mouse_click'), b('mouse_double'), b('position', { X: N(500), Y: N(300) }), b('click_pos', { POS: P(500, 300) }), b('move_pos', { POS: P(500, 300) }), b('glide_pos', { SECS: N(1), POS: P(500, 300) }), b('mouse_move_by', { X: N(10), Y: N(0) }), b('mouse_hold'), b('mouse_scroll', { N: N(3) })]),
+    cat('Mouse', 'mouse', [b('mouse_click'), b('mouse_double'), b('position', { X: N(500), Y: N(300) }), b('click_pos', { POS: P(500, 300) }), b('move_pos', { POS: P(500, 300) }), b('glide_pos', { SECS: N(1), POS: P(500, 300) }), b('mouse_move_by', { X: N(10), Y: N(0) }), b('mouse_hold'), b('mouse_scroll', { N: N(3) }), ...more.mouse]),
     cat('Keyboard', 'keys', [b('key_press'), b('key_hold_for', { SECS: N(1) }), b('key_combo'), b('key_updown', null, { KEY: 'KeyW' }), b('type_text', { TEXT: T('hello') })]),
-    cat('Control', 'control', [b('wait', { SECS: N(1) }), b('wait_random', { A: N(0.5), B: N(1.5) }), b('repeat', { TIMES: N(10) }), b('forever'), b('if'), b('if_else'), b('wait_until'), b('repeat_until'), b('stop')]),
-    cat('Sensing', 'sensing', [b('find_image', { MIN: N(85) }), b('image_visible', { MIN: N(85) }), b('pos_axis', { POS: P(500, 300) }), b('pos_found'), b('key_down'), b('pixel_is', { X: N(500), Y: N(300) }), b('mouse_pos'), b('timer'), b('reset_timer')]),
-    cat('Operators', 'ops', [b('arith', { A: N(1), B: N(1) }), b('random', { A: N(1), B: N(10) }), b('compare', { A: N(1), B: N(50) }, { OP: '<' }), b('logic'), b('not'), b('round', { A: N(1.5) }), b('join', { A: T('clicks: '), B: T('10') })]),
-    { kind: 'category', name: 'Variables', categorystyle: 'vars_cat', custom: 'VARIABLE' },
+    cat('Control', 'control', [b('wait', { SECS: N(1) }), b('wait_random', { A: N(0.5), B: N(1.5) }), b('repeat', { TIMES: N(10) }), b('forever'), b('if'), b('if_else'), b('wait_until'), b('repeat_until'), ...more.control, b('stop')]),
+    cat('Sensing', 'sensing', [b('find_image', { MIN: N(85) }), b('image_visible', { MIN: N(85) }), b('pos_axis', { POS: P(500, 300) }), b('pos_found'), b('key_down'), b('pixel_is', { X: N(500), Y: N(300) }), b('mouse_pos'), ...more.sensing, b('timer'), b('reset_timer')]),
+    cat('Operators', 'ops', more.ops),
+    { kind: 'category', name: 'Variables', categorystyle: 'vars_cat', custom: 'VARS' },
     { kind: 'category', name: 'Lists', categorystyle: 'lists_cat', custom: 'LISTS' },
     cat('Mini screen', 'screen', [
       { kind: 'button', text: 'Design mini screens', callbackKey: 'design' },
@@ -251,22 +267,28 @@ export const toolbox = {
       b('scr_bar', { N: N(50), NAME: T('bar 1'), X: N(20), Y: N(80), W: N(200), H: N(18) }),
       b('scr_shape', { NAME: T('shape 1'), X: N(20), Y: N(20), W: N(60), H: N(60) }),
       b('scr_pic', { NAME: T('picture 1'), X: N(20), Y: N(20), W: N(100) }), b('scr_view', { POS: P(500, 300), ZOOM: N(2), X: N(10), Y: N(10), W: N(200), H: N(140) }),
+      b('scr_dial', { N: N(70), NAME: T('dial 1'), X: N(20), Y: N(20), W: N(90) }),
       b('scr_remove', { NAME: T('text 1') }), b('scr_clear'),
       b('scr_move', { POS: P(100, 100) }), b('scr_glide', { SECS: N(1), POS: P(100, 100) }), b('scr_size', { W: N(320), H: N(200) }),
-      b('scr_set', { N: N(80) }), b('scr_color'), b('scr_back'), b('scr_backpic'), b('scr_option'), b('scr_get'), b('scr_is')]),
-    cat('Looks', 'looks', [b('say', { TEXT: T('hello!') }), b('fx_notify', { TEXT: T('Done!') }), b('fx_banner', { TEXT: T('Get ready!'), SECS: N(2) }), b('fx_mark', { POS: P(500, 300), SECS: N(1) }), b('fx_flash', { SECS: N(0.5) })]),
+      ...more.screen]),
+    cat('Looks', 'looks', [b('say', { TEXT: T('hello!') }), b('fx_notify', { TEXT: T('Done!') }), b('fx_banner', { TEXT: T('Get ready!'), SECS: N(2) }), ...more.looks, b('fx_mark', { POS: P(500, 300), SECS: N(1) }), b('fx_flash', { SECS: N(0.5) })]),
     cat('Sound', 'sound', [b('snd_play'), b('snd_wait'), b('snd_note', { SECS: N(0.5) }), b('snd_freq', { HZ: N(440), SECS: N(0.5) }), b('snd_speak', { TEXT: T('hello') }), b('snd_volume', { N: N(50) }), b('snd_stop')]),
+    ...(labs ? [cat('3D tracking', 'lab', more.lab)] : []),
   ],
-};
+});
+export const varDrawer = (workspace) => variableDrawer(workspace, { N, T, U, b });
 
 export function listDrawer(workspace) {
   const out = [{ kind: 'button', text: 'Make a list', callbackKey: 'newlist' }];
   const all = workspace.getVariableMap().getVariablesOfType('list');
   if (!all.length) return out;
   const LIST = { id: all[all.length - 1].getId() };
-  const add = (type, inputs) => out.push(b(type, inputs, { LIST }));
+  const vars = workspace.getVariableMap().getVariablesOfType('');
+  const add = (type, inputs, fields) => out.push(b(type, inputs, { LIST, ...fields }));
   add('list_add', { ITEM: T('thing') }); add('list_delete', { N: N(1) }); add('list_clear'); add('list_insert', { ITEM: T('thing'), N: N(1) }); add('list_replace', { N: N(1), ITEM: T('thing') });
   add('list_fill', { TEXT: T('red, green, blue'), SEP: T(',') }); add('scr_list', { X: N(20), Y: N(20), SIZE: N(18) });
+  moreList(add, { N, T }, LIST, vars.length && { id: vars[vars.length - 1].getId() }, all.length > 1 && { id: all[all.length - 2].getId() });
+  add('list_end'); add('list_math'); add('list_count', { ITEM: T('thing') }); add('list_join', { SEP: T(', ') }); add('list_empty');
   add('list_item', { N: N(1) }); add('list_random'); add('list_index', { ITEM: T('thing') }); add('list_length'); add('list_has', { ITEM: T('thing') });
   return out;
 }
@@ -319,6 +341,7 @@ export function compile(workspace) {
 
 // ---- the same program as readable lines ----
 
+const SYMBOL = { '%': 'mod', '//': 'whole ÷', '<=': '≤', '>=': '≥', '!=': '≠', xor: 'xor' };
 // Newer blocks spell themselves out from their own wording.
 const wording = Object.fromEntries(defs.map((d) => [d.type, d]));
 function phrase(n, value, varName) {
@@ -332,10 +355,12 @@ function phrase(n, value, varName) {
     if (a.type === 'field_dropdown') return (a.options.find((o) => o[1] === v) || [v])[0];
     if (a.type === 'field_variable') return varName(v);
     if (a.type === 'field_asset') return !v ? '(none chosen)' : BUILTIN[v] ? BUILTIN[v][0] : v.split('|')[1] || 'file';
+    if (a.type === 'field_world') return v.split('|')[1] || '(none chosen)';
     return v;
   }).replace(/\u0000/g, '%').replace(/\s+/g, ' ').trim();
 }
 
+const LOOPS = ['while', 'count', 'list_each'];
 export function toLines(program, varName) {
   const lines = [];
   const put = (depth, id, text) => lines.push({ depth, id, text });
@@ -346,6 +371,7 @@ export function toLines(program, varName) {
     switch (n.op) {
       case 'math_number': return f.NUM;
       case 'text': return JSON.stringify(f.TEXT);
+      case 'value': return /^\s*-?\d*\.?\d+\s*$/.test(f.TEXT) ? f.TEXT.trim() : JSON.stringify(f.TEXT);
       case 'variables_get': return varName(f.VAR);
       case 'key_down': return `${K(n)} key is held`;
       case 'pixel_is': return `color at (${V(n, 'X')}, ${V(n, 'Y')}) is ${f.COLOR}`;
@@ -356,7 +382,7 @@ export function toLines(program, varName) {
       case 'pos_axis': return `${f.AXIS} of ${V(n, 'POS')}`;
       case 'mouse_pos': return `mouse ${f.AXIS}`;
       case 'timer': return 'timer';
-      case 'arith': case 'compare': case 'logic': return `(${V(n, 'A')} ${f.OP === '%' ? 'mod' : f.OP} ${V(n, 'B')})`;
+      case 'arith': case 'compare': case 'logic': return `(${V(n, 'A')} ${SYMBOL[f.OP] || f.OP} ${V(n, 'B')})`;
       case 'random': return `random(${V(n, 'A')} to ${V(n, 'B')})`;
       case 'round': return `round(${V(n, 'A')})`;
       case 'not': return `not ${V(n, 'A')}`;
@@ -399,7 +425,9 @@ export function toLines(program, varName) {
       case 'variables_set': return say(`${varName(f.VAR)} = ${V(n, 'VALUE')}`);
       case 'math_change': return say(`${varName(f.VAR)} += ${V(n, 'DELTA')}`);
     }
-    say(phrase(n, V, varName));
+    const loop = LOOPS.includes(n.op);
+    say(phrase(n, V, varName) + (loop ? ':' : ''));
+    if (loop) body(n.s.DO, d + 1);
   };
   program.hats.forEach((h, i) => {
     if (i) put(0, null, '');

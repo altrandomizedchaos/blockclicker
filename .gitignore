@@ -2,3 +2,4 @@ tmp/
 release/
 ui/node_modules/
 ui/dist/
+*.test

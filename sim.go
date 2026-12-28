@@ -59,6 +59,7 @@ func NewSim(assets func(string) ([]byte, error), emit func(Event), sound func(e 
 		emit(Event{"sim", ev})
 	}
 	s.screens = NewScreens(assets, s.Grab, func(int, int, int) {})
+	s.screens.cursor = s.CursorPos
 	s.engine = NewEngine(s, s.emit)
 	s.engine.screens = s.screens
 	sound(s.engine)
@@ -264,7 +265,7 @@ func (s *Sim) Mouse(kind string, x, y int) {
 	n, dx, dy := s.drag, s.dx, s.dy
 	s.mu.Unlock()
 	if n > 0 && kind == "move" {
-		s.screens.Edit(n, func(m *miniScreen) { m.X, m.Y = x-dx, y-dy })
+		s.screens.Shift(n, func(m *miniScreen) { m.X, m.Y = x-dx, y-dy })
 	}
 }
 

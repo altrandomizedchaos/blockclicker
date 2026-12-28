@@ -26,6 +26,7 @@ type ScreenHost struct {
 }
 
 type hostWin struct {
+	img      *image.RGBA // what it shows now
 	h        uintptr
 	n        int
 	x, y     int
@@ -84,7 +85,7 @@ func (h *ScreenHost) proc(hwnd, msg, wp, lp uintptr) uintptr {
 	case msg == 0x0200 && w.dragging: // WM_MOUSEMOVE
 		var p point
 		pGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
-		h.s.Edit(w.n, func(m *miniScreen) { m.X, m.Y = int(p.X)-w.dx, int(p.Y)-w.dy })
+		h.s.Shift(w.n, func(m *miniScreen) { m.X, m.Y = int(p.X)-w.dx, int(p.Y)-w.dy })
 		h.tick()
 		return 0
 	case msg == 0x0202: // WM_LBUTTONUP
@@ -163,8 +164,11 @@ func (h *ScreenHost) tick() {
 			if w.from == nil {
 				pSetWindowPos.Call(w.h, ^uintptr(0), 0, 0, 0, 0, 0x0053) // show it on top without activating it
 			}
-			w.from = f.m
-			w.x, w.y = f.d.X, f.d.Y
+			w.from, w.img = f.m, f.img
+			w.x, w.y, w.opacity = f.d.X, f.d.Y, f.d.Opacity
+		} else if w.img != nil && (w.x != f.d.X || w.y != f.d.Y || w.opacity != f.d.Opacity) { // it only moved or faded
+			paint(w.h, w.img, f.d.X, f.d.Y, uint8(f.d.Opacity*2.55+.5))
+			w.x, w.y, w.opacity = f.d.X, f.d.Y, f.d.Opacity
 		}
 	}
 	for _, w := range have { // whatever is no longer shown

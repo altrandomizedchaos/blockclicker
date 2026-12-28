@@ -199,15 +199,46 @@ func newSums(p plane) *sums {
 
 // compare scores how alike the patch and the picture are at cell gx, gy, from 0 to 1.
 // The pattern counts most; a different overall color or brightness lowers the score.
+// With running totals t most places are ruled out at once. Without them it adds up the place itself.
 func compare(p *patch, s plane, t *sums, gx, gy int) float64 {
 	if gx < 0 || gy < 0 || gx+p.w > s.w || gy+p.h > s.h {
 		return 0
 	}
 	n := float64(p.w * p.h)
-	a, b := gy*t.w+gx, (gy+p.h)*t.w+gx
-	off, ss := 0.0, float64(t.sq[b+p.w]-t.sq[b]-t.sq[a+p.w]+t.sq[a])
-	for c := 0; c < 3; c++ {
-		m := float64(t.s[c][b+p.w]-t.s[c][b]-t.s[c][a+p.w]+t.s[c][a]) / n
+	var sum [3]float64
+	var ss, dot float64
+	if t != nil {
+		a, b := gy*t.w+gx, (gy+p.h)*t.w+gx
+		ss = float64(t.sq[b+p.w] - t.sq[b] - t.sq[a+p.w] + t.sq[a])
+		for c := range sum {
+			sum[c] = float64(t.s[c][b+p.w] - t.s[c][b] - t.s[c][a+p.w] + t.s[c][a])
+		}
+	} else {
+		var u [3]uint32
+		var q uint64
+		for y := 0; y < p.h; y++ {
+			i := ((gy+y)*s.w + gx) * 3
+			row := s.px[i : i+p.w*3]
+			d := p.d[y*p.w*3:][:len(row)]
+			var e float32
+			var w uint32
+			for k := 0; k+2 < len(row); k += 3 {
+				r, g, b := uint32(row[k]), uint32(row[k+1]), uint32(row[k+2])
+				u[0] += r
+				u[1] += g
+				u[2] += b
+				w += r*r + g*g + b*b
+				e += d[k]*float32(r) + d[k+1]*float32(g) + d[k+2]*float32(b)
+			}
+			q += uint64(w)
+			dot += float64(e)
+		}
+		ss = float64(q)
+		sum = [3]float64{float64(u[0]), float64(u[1]), float64(u[2])}
+	}
+	off := 0.0
+	for c := range sum {
+		m := sum[c] / n
 		ss -= m * m * n
 		off += math.Abs(m-p.mean[c]) / 3
 	}
@@ -222,16 +253,19 @@ func compare(p *patch, s plane, t *sums, gx, gy int) float64 {
 	if sv < pv/8 || sv > pv*8 {
 		return 0
 	}
-	var dot float32
-	for y := 0; y < p.h; y++ {
-		i := ((gy+y)*s.w + gx) * 3
-		row := s.px[i : i+p.w*3]
-		d := p.d[y*p.w*3:][:len(row)]
-		for k, v := range row {
-			dot += d[k] * float32(v)
+	if t != nil {
+		for y := 0; y < p.h; y++ {
+			i := ((gy+y)*s.w + gx) * 3
+			row := s.px[i : i+p.w*3]
+			d := p.d[y*p.w*3:][:len(row)]
+			var e float32
+			for k := 0; k+2 < len(row); k += 3 {
+				e += d[k]*float32(row[k]) + d[k+1]*float32(row[k+1]) + d[k+2]*float32(row[k+2])
+			}
+			dot += float64(e)
 		}
 	}
-	return color * math.Max(0, float64(dot)/math.Sqrt(p.ss*ss))
+	return color * math.Max(0, dot/math.Sqrt(p.ss*ss))
 }
 
 type spot struct {
@@ -282,13 +316,8 @@ func Find(shot Shot, n *Needle) []Match {
 	for f := 2; f <= n.top; f *= 2 {
 		planes[f] = shrink(planes[f/2], 2, 0, 0)
 	}
-	var wg sync.WaitGroup
 	var mu sync.Mutex
-	for f, p := range planes {
-		wg.Add(1)
-		go func() { defer wg.Done(); t := newSums(p); mu.Lock(); tot[f] = t; mu.Unlock() }()
-	}
-	wg.Wait()
+	tot[n.top] = newSums(planes[n.top]) // only the first pass looks everywhere
 
 	// at scores the image with its top-left corner at pixel x, y (a multiple of f/2).
 	at := func(f, x, y int) float64 {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"math"
-	"math/rand"
 	"strconv"
 	"strings"
 	"time"
@@ -12,43 +11,7 @@ import (
 
 const maxList = 200000
 
-func (r *runner) str(n *Node, name string) string { return toStr(r.val(n, name)) }
-
 func screenNo(n *Node) int { v, _ := strconv.Atoi(n.Fields["SCR"]); return v }
-
-// list reads a list; the copy is safe to use without the lock.
-func (r *runner) list(n *Node) []any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]any(nil), r.lists[n.Fields["LIST"]]...)
-}
-
-func (r *runner) editList(n *Node, f func([]any) []any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	l := f(r.lists[n.Fields["LIST"]])
-	if len(l) > maxList {
-		l = l[:maxList]
-	}
-	r.lists[n.Fields["LIST"]] = l
-}
-
-// place turns a list position, counted from 1, into an index. ok is false outside the list.
-func (r *runner) place(n *Node, length int) (int, bool) {
-	v := math.Round(r.num(n, "N"))
-	return int(clamp(v, 0, maxList+2)) - 1, v >= 1 && v <= float64(length)
-}
-
-func alike(a, b any) bool {
-	if x, ok := asNum(a); ok {
-		if y, ok := asNum(b); ok {
-			return x == y
-		}
-	}
-	return strings.EqualFold(toStr(a), toStr(b))
-}
-
-func remove(l []any, i int) []any { return append(append([]any(nil), l[:i]...), l[i+1:]...) }
 
 func (r *runner) sound(wait bool, op string, data map[string]any) {
 	data["op"] = op
@@ -56,9 +19,10 @@ func (r *runner) sound(wait bool, op string, data map[string]any) {
 }
 
 // more runs one of the newer blocks. known is false when it isn't one of them.
-func (r *runner) more(n *Node) (known bool) {
+func (r *stack) more(n *Node) (known bool) {
 	f, sc := n.Fields, r.e.screens
 	edit := func(fn func(m *miniScreen)) { sc.Edit(screenNo(n), fn) }
+	shift := func(fn func(m *miniScreen)) { sc.Shift(screenNo(n), fn) }
 	put := func(it *Item) {
 		it.Color = f["COLOR"]
 		if it.Name == "" {
@@ -70,10 +34,10 @@ func (r *runner) more(n *Node) (known bool) {
 
 	switch n.Op {
 	case "scr_show":
-		edit(func(m *miniScreen) { m.shown = f["DIR"] != "hide" })
+		edit(func(m *miniScreen) { m.shown = f["DIR"] == "show" || f["DIR"] == "flip" && !m.shown })
 	case "scr_move":
 		if x, y, ok := r.pos(n, "POS"); ok {
-			edit(func(m *miniScreen) { m.X, m.Y = x, y })
+			shift(func(m *miniScreen) { m.X, m.Y, m.follow = x, y, false })
 		}
 	case "scr_glide":
 		x1, y1, ok := r.pos(n, "POS")
@@ -85,14 +49,15 @@ func (r *runner) more(n *Node) (known bool) {
 		for t0 := time.Now(); time.Since(t0) < d; {
 			p := float64(time.Since(t0)) / float64(d)
 			p = p * p * (3 - 2*p) // ease in and out
-			edit(func(m *miniScreen) {
+			shift(func(m *miniScreen) {
+				m.follow = false
 				m.X, m.Y = at.X+int(math.Round(p*float64(x1-at.X))), at.Y+int(math.Round(p*float64(y1-at.Y)))
 			})
 			if !sleep(r.ctx, 25*time.Millisecond) {
 				return true
 			}
 		}
-		edit(func(m *miniScreen) { m.X, m.Y = x1, y1 })
+		shift(func(m *miniScreen) { m.X, m.Y = x1, y1 })
 	case "scr_size":
 		w, h := num("W"), num("H")
 		edit(func(m *miniScreen) { m.W, m.H = int(w), int(h) })
@@ -108,15 +73,23 @@ func (r *runner) more(n *Node) (known bool) {
 				m.Border = v
 			case "text":
 				m.TextSize = v
+			case "dim":
+				m.Dim = v
+			case "blur":
+				m.Blur = v
+			case "pad":
+				m.Pad = v
 			}
 		})
 	case "scr_color":
 		edit(func(m *miniScreen) {
 			switch f["PROP"] {
 			case "back":
-				m.Color, m.Back, m.Pic = f["COLOR"], "", ""
+				m.Color, m.Back, m.Pic, m.Grad = f["COLOR"], "", "", ""
 			case "border":
 				m.BorderColor = f["COLOR"]
+			case "title":
+				m.TitleColor = f["COLOR"]
 			case "text":
 				m.TextColor = f["COLOR"]
 			}
@@ -124,13 +97,90 @@ func (r *runner) more(n *Node) (known bool) {
 	case "scr_back":
 		edit(func(m *miniScreen) { m.Back, m.Pic = f["BACK"], "" })
 	case "scr_backpic":
-		edit(func(m *miniScreen) { m.Pic = f["PIC"] })
+		edit(func(m *miniScreen) {
+			if m.Pic = f["PIC"]; f["FIT"] != "" {
+				m.Fit = strings.TrimPrefix(f["FIT"], "cover")
+			}
+		})
+	case "scr_gradient":
+		edit(func(m *miniScreen) {
+			m.Color, m.Color2, m.Grad, m.Back, m.Pic = f["COLOR"], f["COLOR2"], f["HOW"], "", ""
+		})
+	case "scr_form":
+		edit(func(m *miniScreen) { m.Shape = strings.TrimPrefix(f["SHAPE"], "round") })
+	case "scr_border":
+		w := num("N")
+		edit(func(m *miniScreen) {
+			m.Border, m.BorderColor, m.BorderStyle = w, f["COLOR"], strings.TrimPrefix(f["HOW"], "solid")
+		})
+	case "scr_title":
+		t := r.str(n, "TEXT")
+		edit(func(m *miniScreen) { m.Title, m.TitleColor = strings.ReplaceAll(t, "\n", " "), f["COLOR"] })
+	case "scr_follow":
+		x, y := r.coord(n, "X"), r.coord(n, "Y")
+		shift(func(m *miniScreen) { m.follow, m.fx, m.fy = true, x, y })
+	case "scr_unfollow":
+		shift(func(m *miniScreen) { m.follow = false })
+	case "scr_fade":
+		to, d := clamp(num("N"), 0, 100), r.secs(n, "SECS")
+		at, _ := sc.Get(screenNo(n))
+		for t0 := time.Now(); time.Since(t0) < d; {
+			p := float64(time.Since(t0)) / float64(d)
+			shift(func(m *miniScreen) { m.Opacity = at.Opacity + (to-at.Opacity)*p })
+			if !sleep(r.ctx, 25*time.Millisecond) {
+				return true
+			}
+		}
+		shift(func(m *miniScreen) { m.Opacity = to })
+	case "txt_font":
+		name := r.str(n, "NAME")
+		edit(func(m *miniScreen) {
+			m.restyle(name, func(t *Style) { t.Font = strings.TrimPrefix(f["FONT"], "segoe") })
+		})
+	case "txt_turn":
+		name, on := r.str(n, "NAME"), f["ON"] == "on"
+		edit(func(m *miniScreen) {
+			m.restyle(name, func(t *Style) {
+				*map[string]*bool{"bold": &t.Bold, "italic": &t.Italic, "under": &t.Under, "strike": &t.Strike}[orElse(f["PROP"], "bold")] = on
+			})
+		})
+	case "txt_align":
+		name := r.str(n, "NAME")
+		edit(func(m *miniScreen) {
+			m.restyle(name, func(t *Style) { t.Align = strings.TrimPrefix(f["ALIGN"], "left") })
+		})
+	case "txt_set":
+		name, v := r.str(n, "NAME"), num("N")
+		edit(func(m *miniScreen) {
+			m.restyle(name, func(t *Style) {
+				p := map[string]*float64{"outline": &t.Outline, "shadow": &t.Shadow, "glow": &t.Glow, "fade": &t.Fade, "angle": &t.Angle, "spacing": &t.Spacing, "gap": &t.Gap, "wrap": &t.Wrap}[f["PROP"]]
+				if p != nil {
+					*p = v
+				}
+			})
+		})
+	case "txt_color":
+		name := r.str(n, "NAME")
+		edit(func(m *miniScreen) {
+			m.restyle(name, func(t *Style) {
+				p := map[string]*string{"outline": &t.OutlineColor, "shadow": &t.ShadowColor, "second": &t.Color2, "mark": &t.Mark}[f["PROP"]]
+				if p != nil {
+					*p = f["COLOR"]
+				}
+			})
+		})
+	case "txt_plain":
+		name := r.str(n, "NAME")
+		edit(func(m *miniScreen) { m.restyle(name, func(t *Style) { *t = Style{} }) })
 	case "scr_option":
 		on := f["ON"] == "on"
 		edit(func(m *miniScreen) {
-			if f["PROP"] == "through" {
+			switch f["PROP"] {
+			case "through":
 				m.Through = on
-			} else {
+			case "close":
+				m.Close = on
+			default:
 				m.Drag = on
 			}
 		})
@@ -143,13 +193,23 @@ func (r *runner) more(n *Node) (known bool) {
 		put(&Item{Kind: f["SHAPE"], X: num("X"), Y: num("Y"), W: num("W"), H: num("H")})
 	case "scr_bar":
 		put(&Item{Kind: "bar", N: num("N"), X: num("X"), Y: num("Y"), W: num("W"), H: num("H")})
+	case "scr_dial":
+		put(&Item{Kind: "dial", N: num("N"), X: num("X"), Y: num("Y"), W: num("W"), H: num("W")})
+	case "scr_chart":
+		l := n.list(r).copy()
+		l = l[max(0, len(l)-500):] // the newest ones
+		it := &Item{Kind: "chart-" + f["HOW"], Name: "chart " + f["LIST"], X: num("X"), Y: num("Y"), W: num("W"), H: num("H")}
+		for _, v := range l {
+			it.Nums = append(it.Nums, clamp(toNum(v), -1e12, 1e12))
+		}
+		put(it)
 	case "scr_pic":
 		put(&Item{Kind: "pic", Text: f["PIC"], X: num("X"), Y: num("Y"), W: num("W")})
 	case "scr_button":
 		name := r.str(n, "NAME")
 		put(&Item{Kind: "button", Name: name, Text: name, X: num("X"), Y: num("Y"), W: num("W"), H: num("H")})
 	case "scr_list":
-		l := r.list(n)
+		l := n.list(r).copy()
 		lines := make([]string, 0, min(len(l), 200))
 		for i, v := range l[:min(len(l), 200)] {
 			lines = append(lines, strconv.Itoa(i+1)+".  "+toStr(v))
@@ -173,12 +233,13 @@ func (r *runner) more(n *Node) (known bool) {
 			secs, size = num("SECS"), 44
 		}
 		x0, y0, w, h := r.e.be.Screen()
-		ls := wrap(t, float64(w)*map[bool]float64{true: .8, false: .25}[n.Op == "fx_banner"], size)
+		var st Style
+		ls := wrap(t, float64(w)*map[bool]float64{true: .8, false: .25}[n.Op == "fx_banner"], size, st)
 		tw := 0.0
 		for _, l := range ls {
-			tw = math.Max(tw, textWidth(l, size, false))
+			tw = math.Max(tw, textWidth(l, size, st))
 		}
-		lh := float64(face(size, false).Metrics().Height.Ceil())
+		lh := lineHeight(size, st)
 		d := defaultDesign(1)
 		d.W, d.H = int(tw)+44, int(lh*float64(len(ls)))+30
 		d.TextSize, d.TextColor, d.Opacity = size, "#ffffff", 95
@@ -191,6 +252,24 @@ func (r *runner) more(n *Node) (known bool) {
 			d.BorderColor, d.Border = f["COLOR"], 4
 			sc.Effect(1, d, secs, it)
 		}
+	case "fx_text":
+		t := r.str(n, "TEXT")
+		st := Style{Font: strings.TrimPrefix(f["FONT"], "segoe"), Bold: true, Outline: 3, OutlineColor: f["COLOR2"], Align: "center"}
+		size := clamp(num("SIZE"), 5, 400)
+		x0, y0, w, h := r.e.be.Screen()
+		st.Wrap = math.Min(float64(w)*.9, 3900)
+		rows := len(wrap(t, st.Wrap, size, st))
+		d := defaultDesign(1)
+		d.Color, d.Border, d.Round = "none", 0, 0
+		d.W, d.H = min(w, 4000), int(lineHeight(size, st)*float64(rows))+24
+		d.X, d.Y = x0+(w-d.W)/2, y0+(h-d.H)/2
+		if f["WHERE"] == "top" {
+			d.Y = y0 + h/20
+		} else if f["WHERE"] == "bottom" {
+			d.Y = y0 + h - h/12 - d.H
+		}
+		d.Style = st
+		sc.Effect(1, d, num("SECS"), &Item{Kind: "text", Text: t, X: float64(d.W) / 2, Y: 12, N: size, Color: f["COLOR"]})
 	case "fx_mark":
 		if x, y, ok := r.pos(n, "POS"); ok {
 			d := defaultDesign(1)
@@ -222,51 +301,6 @@ func (r *runner) more(n *Node) (known bool) {
 	case "snd_stop":
 		r.sound(false, "stop", map[string]any{})
 
-	case "list_add":
-		v := r.val(n, "ITEM")
-		r.editList(n, func(l []any) []any { return append(l, v) })
-	case "list_delete":
-		if i, ok := r.place(n, len(r.list(n))); ok {
-			r.editList(n, func(l []any) []any {
-				if i < len(l) {
-					return remove(l, i)
-				}
-				return l
-			})
-		}
-	case "list_clear":
-		r.editList(n, func([]any) []any { return nil })
-	case "list_insert":
-		v := r.val(n, "ITEM")
-		if i, ok := r.place(n, len(r.list(n))+1); ok {
-			r.editList(n, func(l []any) []any {
-				i := min(i, len(l))
-				return append(append(append([]any(nil), l[:i]...), v), l[i:]...)
-			})
-		}
-	case "list_replace":
-		v := r.val(n, "ITEM")
-		if i, ok := r.place(n, len(r.list(n))); ok {
-			r.editList(n, func(l []any) []any {
-				l = append([]any(nil), l...)
-				if i < len(l) {
-					l[i] = v
-				}
-				return l
-			})
-		}
-	case "list_fill":
-		t, sep := r.str(n, "TEXT"), r.str(n, "SEP")
-		r.editList(n, func([]any) []any {
-			var l []any
-			if t == "" {
-				return nil
-			}
-			for _, p := range strings.Split(t, sep) {
-				l = append(l, strings.TrimSpace(p))
-			}
-			return l
-		})
 	default:
 		return false
 	}
@@ -274,47 +308,21 @@ func (r *runner) more(n *Node) (known bool) {
 }
 
 // moreVal answers the newer reporter blocks.
-func (r *runner) moreVal(c *Node) any {
+func (r *stack) moreVal(c *Node) V {
 	f := c.Fields
 	switch c.Op {
 	case "scr_get":
 		d, _ := r.e.screens.Get(screenNo(c))
-		return float64(map[string]int{"x": d.X, "y": d.Y, "w": d.W, "h": d.H}[f["PROP"]])
+		return Num(float64(map[string]int{"x": d.X, "y": d.Y, "w": d.W, "h": d.H}[f["PROP"]]))
 	case "scr_is":
 		d, shown := r.e.screens.Get(screenNo(c))
 		if f["WHAT"] == "mouse" {
 			x, y := r.e.be.CursorPos()
-			return shown && x >= d.X && y >= d.Y && x < d.X+d.W && y < d.Y+d.H
+			return Bool(shown && x >= d.X && y >= d.Y && x < d.X+d.W && y < d.Y+d.H)
 		}
-		return shown
-	case "list_item":
-		l := r.list(c)
-		if i, ok := r.place(c, len(l)); ok {
-			return l[i]
-		}
-		return ""
-	case "list_random":
-		if l := r.list(c); len(l) > 0 {
-			return l[rand.Intn(len(l))]
-		}
-		return ""
-	case "list_length":
-		return float64(len(r.list(c)))
-	case "list_index", "list_has":
-		v := r.val(c, "ITEM")
-		at := 0
-		for i, o := range r.list(c) {
-			if alike(o, v) {
-				at = i + 1
-				break
-			}
-		}
-		if c.Op == "list_has" {
-			return at > 0
-		}
-		return float64(at)
+		return Bool(shown)
 	}
-	return nil
+	return V{}
 }
 
 // buttonHat runs a stack each time a mini screen button is clicked.
@@ -324,7 +332,7 @@ func (r *runner) buttonHat(h Hat) {
 	for sleep(r.ctx, 15*time.Millisecond) {
 		if c := r.e.screens.Clicks(n, h.Key); c != seen {
 			seen = c
-			r.stack(h)
+			r.start(h)
 		}
 	}
 }

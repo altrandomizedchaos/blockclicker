@@ -31,6 +31,10 @@ type Settings struct {
 	Backdrop  string `json:"backdrop"` // a premade background, or "custom"
 	Picture   string `json:"picture"`  // the uploaded picture or GIF behind the blocks
 	Dim       int    `json:"dim"`
+	Labs      bool   `json:"labs"` // experimental blocks
+
+	Fov   float64 `json:"fov,omitempty"` // for 3D tracking
+	Speed float64 `json:"speed,omitempty"`
 }
 
 // Store keeps every script as its own file, so one damaged file can't lose the others.

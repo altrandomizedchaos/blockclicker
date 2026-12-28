@@ -100,3 +100,12 @@ header .plain{padding:7px 9px}#name{width:210px}
 #simsum{padding:7px 14px;border-bottom:1px solid var(--line);font-size:13px;white-space:pre;font-variant-numeric:tabular-nums;overflow:hidden}
 #simlog{list-style:none;margin:0;padding:6px 14px;height:118px;flex:0 1 auto;min-height:44px;overflow:auto;font-size:13px}#simlog li{display:flex;gap:10px;overflow-wrap:anywhere}#simlog time{color:var(--soft);width:42px;flex:none;text-align:right;font-variant-numeric:tabular-nums}
 #simhint{margin:0;padding:4px 14px;color:var(--soft);font-size:12.5px}.simfoot{display:flex;justify-content:space-between;gap:8px;padding:8px 14px 12px}#preview.on #simplay{background:var(--stop)}
+.backs{max-height:250px;overflow:auto;padding:2px}.backs .scene{height:52px}
+.form details{width:100%;border:1px solid var(--line);border-radius:10px;padding:0 12px}.form summary{cursor:pointer;padding:9px 0;font-weight:600}.form details .form{padding:2px 0 12px}
+.opt input[type=text]{width:130px;padding:5px 8px;border:1px solid #aab2c2;border-radius:8px}.turns{display:flex;gap:6px}.turns .on{background:#e6eefb;border-color:var(--accent);font-weight:600}
+.field select{border:1px solid #aab2c2;border-radius:8px;padding:6px;max-width:210px}.field input[type=checkbox]{width:20px;height:20px;flex:none}
+.worldbox{display:grid;gap:10px;margin-bottom:12px;width:100%;min-width:min(640px,88vw)}.world{width:100%;border-radius:10px;cursor:grab;touch-action:none;display:block}.world:active{cursor:grabbing}.worldbox small{color:var(--soft)}
+.facts{display:flex;flex-wrap:wrap;gap:6px 24px;margin:0}.facts dt{font-size:12px;color:var(--soft)}.facts dd{margin:0;font-weight:600}.viewbar{display:flex;gap:8px;flex-wrap:wrap}
+.worlds{display:grid;gap:8px;max-height:46vh;overflow:auto}.worldrow{display:flex;gap:8px;align-items:center}.worldrow .tile{flex:1;justify-items:start;text-align:left;gap:2px}.worldrow small{color:var(--soft)}
+.blocklyFlyoutLabelText{fill:var(--soft)!important;font-weight:600}
+.backs{max-height:min(250px,26vh)}.design>.form{max-height:calc(94vh - 235px);overflow:auto;padding-right:4px}

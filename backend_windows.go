@@ -83,8 +83,13 @@ func (b *winBackend) Button(btn string, down bool) {
 			btn = "left"
 		}
 	}
-	flag := uint32(0x0002)
+	flag, data := uint32(0x0002), uint32(0)
 	switch btn {
+	case "back", "forward":
+		flag, data = 0x0080, 1
+		if btn == "forward" {
+			data = 2
+		}
 	case "right":
 		flag = 0x0008
 	case "middle":
@@ -93,7 +98,7 @@ func (b *winBackend) Button(btn string, down bool) {
 	if !down {
 		flag <<= 1
 	}
-	b.mouse(flag, 0, 0, 0)
+	b.mouse(flag, 0, 0, data)
 }
 
 func (b *winBackend) Scroll(dx, dy int) {

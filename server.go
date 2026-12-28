@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -71,10 +72,21 @@ func NewApp(dir string, be Backend) (*App, error) {
 	a.screens = NewScreens(st.Asset, be.Grab, func(n, x, y int) {
 		a.emit(Event{"screenmoved", map[string]int{"n": n, "x": x, "y": y}})
 	})
+	a.screens.cursor = be.CursorPos
 	a.engine.screens = a.screens
+	a.engine.memory = st.Remember
 	a.engine.sound = a.sound
-	a.sim = NewSim(st.Asset, a.emit, func(e *Engine) { e.sound = a.sound })
+	if e, ok := be.(eyes); ok {
+		a.engine.track.eyes = e
+	}
+	a.engine.track.dir, a.engine.track.tell = dir, a.emit
+	a.sim = NewSim(st.Asset, a.emit, func(e *Engine) { e.sound, e.track.dir = a.sound, dir })
 	a.engine.preempt = func() bool {
+		if on, script := a.engine.track.On(); on && !script {
+			a.engine.track.Stop()
+			a.win.Restore()
+			return true
+		}
 		if a.sim.engine.State() == "idle" {
 			return false
 		}
@@ -117,7 +129,7 @@ func capital(s string) string {
 	if s == "" {
 		return s
 	}
-	return string(s[0]&^0x20) + s[1:]
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func (a *App) emit(ev Event) {
@@ -397,6 +409,7 @@ func (a *App) routes() http.Handler {
 		}
 		return ok, nil
 	}))
+	a.labRoutes(m)
 	m.HandleFunc("GET /api/events", a.events)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

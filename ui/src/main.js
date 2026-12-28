@@ -1,7 +1,9 @@
-import { Blockly, hooks, toolbox, templates, compile, toLines, listDrawer, PREMADE } from './blocks.js';
+import { Blockly, hooks, toolbox, templates, compile, toLines, listDrawer, varDrawer, valueBox, PREMADE } from './blocks.js';
 import { SKINS, BACKDROPS, theme, swatch } from './looks.js';
 import * as sound from './sound.js';
 import { createPreview } from './preview.js';
+import { createTracking } from './track.js';
+import { FONTS, SHAPES, BORDERS, GRADS, FITS } from './more.js';
 import { GROUPS, label, fromEvent } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
@@ -36,7 +38,7 @@ function openDialog(build) {
   return new Promise((resolve) => {
     dlgDone = (v) => { dlgDone = null; dlg.onkeydown = null; if (dlg.open) dlg.close(); resolve(v); };
     dlg.className = '';
-    dlg.replaceChildren(...build(dlgDone));
+    dlg.replaceChildren(...build(dlgDone, dlg));
     dlg.showModal();
   });
 }
@@ -200,7 +202,7 @@ class Checker extends Blockly.ConnectionChecker {
 }
 const ws = Blockly.inject('editor', {
   plugins: { connectionChecker: Checker },
-  toolbox, theme: theme('classic'), renderer: 'zelos', media: 'media/', trashcan: true, sounds: false,
+  toolbox: toolbox(false), theme: theme('classic'), renderer: 'zelos', media: 'media/', trashcan: true, sounds: false,
   zoom: { controls: true, wheel: false, startScale: 0.85, maxScale: 1.6, minScale: 0.4 },
   move: { scrollbars: true, drag: true, wheel: true },
 });
@@ -211,12 +213,15 @@ ws.addChangeListener((e) => {
   for (let p = b.getParent(); p && p.isShadow(); p = p.getParent()) p.setShadow(false);
 });
 ws.registerToolboxCategoryCallback('LISTS', listDrawer);
+ws.registerToolboxCategoryCallback('VARS', varDrawer);
+const reopen = (name) => { const box = ws.getToolbox(); setTimeout(() => { box.clearSelection(); box.setSelectedItem(box.getToolboxItems().find((i) => i.getName && i.getName() === name)); }, 50); };
+ws.registerButtonCallback('newvar', () => Blockly.Variables.createVariableButtonHandler(ws, (name) => { if (name) reopen('Variables'); }, ''));
 ws.registerButtonCallback('newlist', () => Blockly.Variables.createVariableButtonHandler(ws, (name) => {
   if (!name) return;
-  const box = ws.getToolbox(); // show the new list's blocks right away
-  setTimeout(() => { box.clearSelection(); box.setSelectedItem(box.getToolboxItems().find((i) => i.getName && i.getName() === 'Lists')); }, 50);
+  reopen('Lists'); // show the new list's blocks right away
 }, 'list'));
 ws.registerButtonCallback('design', () => designer().catch(oops));
+ws.registerButtonCallback('track', () => (state === 'idle' ? tracking.open().catch(oops) : message('Stop the script first.', true)));
 ws.addChangeListener((e) => { // two new blocks shouldn't draw over each other just because their names match
   if (loading || e.type !== Blockly.Events.BLOCK_CREATE || !e.recordUndo) return;
   for (const id of e.ids) {
@@ -242,6 +247,7 @@ function touch() {
   refresh();
 }
 
+const build = () => ({ ...compile(ws), screens: current ? current.screens : [], script: current ? current.id : '', labs: !!settings.labs });
 let program = { hats: [] }, sentProgram = '';
 let lastSync = Promise.resolve();
 function sync() {
@@ -253,7 +259,7 @@ function sync() {
   return lastSync;
 }
 function refresh() {
-  program = { ...compile(ws), screens: current ? current.screens : [] };
+  program = build();
   sync().catch(oops);
   const lines = toLines(program, (id) => { const v = ws.getVariableMap().getVariableById(id); return v ? v.getName() : '?'; });
   $('lines').replaceChildren(...lines.map((l) => {
@@ -306,6 +312,14 @@ function drawList() {
   }));
 }
 
+// Older scripts have "set" blocks without a box to type in.
+function addBoxes() {
+  for (const b of ws.getBlocksByType('variables_set')) {
+    const c = b.getInput('VALUE').connection;
+    if (!c.getShadowState()) c.setShadowState(valueBox);
+  }
+}
+
 async function openScript(id) {
   if (current && current.id === id) return;
   const mine = ++opening;
@@ -320,6 +334,7 @@ async function openScript(id) {
   try {
     ws.clear();
     Blockly.serialization.workspaces.load(s.workspace || {}, ws);
+    addBoxes();
   } catch (e) {
     current = null; ws.clear(); program = { hats: [] };
     throw new Error(`“${s.name}” could not be opened, so it was left as it is on disk. ${e.message}`);
@@ -487,10 +502,11 @@ hooks.chooseAsset = async (kind, now) => {
 
 // ---- the mini screen designer ----
 const newScreen = (n) => ({ n, x: 40 + 30 * (n - 1), y: 40 + 30 * (n - 1), w: 320, h: 200, color: '#1d2433', back: '', pic: '', opacity: 100, round: 14, border: 2, borderColor: '#4b5873', textColor: '#ffffff', textSize: 18, drag: true, through: false, auto: true });
+const EXTRA = { color2: '#e0567f', grad: '', shape: '', borderStyle: '', title: '', titleColor: '#2f7de1', close: false, fit: '', dim: 0, blur: 0, pad: 0 };
 let placed = null; // the design being dragged around on the real screen
 async function designer() {
   if (state !== 'idle') return message('Stop the script before designing mini screens.', true);
-  const all = JSON.parse(JSON.stringify(current.screens));
+  const all = JSON.parse(JSON.stringify(current.screens)).map((d) => ({ ...EXTRA, ...d, style: { ...d.style } }));
   let n = 1, showing = false, shot = 0;
   const get = () => all.find((s) => s.n === n);
   const saved = await openDialog((done) => {
@@ -517,7 +533,7 @@ async function designer() {
       const d = get();
       stage.hidden = !d; place.hidden = !d;
       if (!d) {
-        form.replaceChildren(el('p', { textContent: `Screen ${n} isn't set up yet. Blocks can still use it with the standard look.` }), btn('Set up screen ' + n, 'solid', () => { all.push(newScreen(n)); draw(); }));
+        form.replaceChildren(el('p', { textContent: `Screen ${n} isn't set up yet. Blocks can still use it with the standard look.` }), btn('Set up screen ' + n, 'solid', () => { all.push({ ...newScreen(n), ...EXTRA, style: {} }); draw(); }));
         placed = null;
         if (showing) { showing = false; place.textContent = 'Place it on my screen'; api('POST', 'screens/preview?on=0', newScreen(n)).catch(() => {}); }
         return;
@@ -525,21 +541,36 @@ async function designer() {
       const field = (name, ...c) => el('label', { className: 'opt' }, el('span', { textContent: name }), ...c);
       const number = (key, min, max) => { const i = el('input', { type: 'number', min, max, value: d[key] }); i.dataset.key = key; i.oninput = () => { if (i.value !== '') { d[key] = Math.max(min, Math.min(max, Math.round(+i.value) || 0)); update(); } }; return i; };
       const slide = (key, max) => { const i = el('input', { type: 'range', min: 0, max, value: d[key] }); i.oninput = () => { d[key] = +i.value; update(); }; return i; };
-      const colour = (key) => { const i = el('input', { type: 'color', value: d[key] }); i.oninput = () => { d[key] = i.value; if (key === 'color') { d.back = d.pic = ''; sel.value = ''; } update(); }; return i; };
+      const colour = (key) => { const i = el('input', { type: 'color', value: d[key] }); i.oninput = () => { d[key] = i.value; if (key === 'color' && !d.grad) { d.back = d.pic = ''; sel.value = ''; } update(); }; return i; };
       const check = (key, text) => { const i = el('input', { type: 'checkbox', checked: d[key] }); i.onchange = () => { d[key] = i.checked; update(); }; return el('label', { className: 'chk' }, i, text); };
       const sel = el('select', {}, el('option', { value: '', textContent: 'plain color' }), ...PREMADE.map(([t, v]) => el('option', { value: v, textContent: t })), ...(d.pic ? [el('option', { value: 'pic', textContent: d.pic.split('|')[1] || 'your picture' })] : []), el('option', { value: 'file', textContent: 'your own picture or GIF…' }));
-      sel.value = d.pic ? 'pic' : d.back;
+      sel.append(el('option', { value: 'grad', textContent: 'two colors fading' }));
+      const choose = (list, now, set) => { const i = el('select', {}, ...list.map(([t, v]) => el('option', { value: v, textContent: t }))); i.value = now; i.onchange = () => { set(i.value); update(); }; return i; };
+      const plain = (list, first) => list.map(([t, v]) => [t, v === first ? '' : v]);
+      const line = (key, max) => { const i = el('input', { type: 'text', maxLength: max, value: d[key] }); i.oninput = () => { d[key] = i.value; update(); }; return i; };
+      const st = d.style;
+      const sslide = (key, max, min = 0) => { const i = el('input', { type: 'range', min, max, value: st[key] || 0 }); i.oninput = () => { st[key] = +i.value; update(); }; return i; };
+      const scolour = (key, start) => { const i = el('input', { type: 'color', value: st[key] || start }); i.oninput = () => { st[key] = i.value; update(); }; return i; };
+      const turn = (key, text) => { const i = btn(text, 'ghost' + (st[key] ? ' on' : ''), () => { st[key] = !st[key]; i.classList.toggle('on', st[key]); update(); }); i.ariaPressed = !!st[key]; return i; };
+      const part = (name, ...c) => { const p = el('details', { open: designer.open === name }, el('summary', { textContent: name }), el('div', { className: 'form' }, ...c)); p.ontoggle = () => { if (p.open) { designer.open = name; for (const o of form.querySelectorAll('details')) if (o !== p) o.open = false; } }; return p; };
+      const second = scolour('color2', d.textColor), tint = el('input', { type: 'checkbox', checked: !!st.color2 });
+      tint.onchange = () => { st.color2 = tint.checked ? second.value : ''; update(); };
+      second.oninput = () => { tint.checked = true; st.color2 = second.value; update(); };
+      sel.value = d.pic ? 'pic' : d.back || (d.grad ? 'grad' : '');
       sel.onchange = async () => {
         if (sel.value === 'file') {
-          try { const p = await uploadPicture(); if (p) { d.pic = p; d.back = ''; } } catch (e) { oops(e); }
+          try { const p = await uploadPicture(); if (p) { d.pic = p; d.back = d.grad = ''; } } catch (e) { oops(e); }
           draw();
-        } else if (sel.value !== 'pic') { d.back = sel.value; d.pic = ''; draw(); }
+        } else if (sel.value === 'grad') { d.grad = 'down'; d.back = d.pic = ''; draw(); } else if (sel.value !== 'pic') { d.back = sel.value; d.pic = d.grad = ''; draw(); }
       };
+      if (!designer.open) designer.open = 'Place and size';
       form.replaceChildren(
-        field('Position', number('x', -20000, 20000), number('y', -20000, 20000)), field('Size', number('w', 20, 4000), number('h', 20, 4000)),
-        field('Background', sel), field('Background color', colour('color')), field('Opacity', slide('opacity', 100)), field('Corner roundness', slide('round', 100)),
-        field('Border', slide('border', 30), colour('borderColor')), field('Printed text', number('textSize', 5, 400), colour('textColor')),
-        check('auto', 'Show it when the script starts'), check('drag', 'I can drag it with the mouse'), check('through', 'Clicks go through it'),
+        part('Place and size', field('Position', number('x', -20000, 20000), number('y', -20000, 20000)), field('Size', number('w', 20, 4000), number('h', 20, 4000)), field('Shape', choose(plain(SHAPES, 'round'), d.shape, (v) => { d.shape = v; })), ...(d.shape ? [] : [field('Corner roundness', slide('round', 100))]), field('Opacity', slide('opacity', 100))),
+        part('Background', field('Background', sel), field(d.grad ? 'Colors' : 'Background color', colour('color'), ...(d.grad ? [colour('color2')] : [])), ...(d.grad ? [field('Fades', choose(GRADS, d.grad, (v) => { d.grad = v; }))] : []), ...(d.pic ? [field('Fit', choose(plain(FITS, 'cover'), d.fit, (v) => { d.fit = v; }))] : []), field('Darker', slide('dim', 90)), field('Blur', slide('blur', 30))),
+        part('Border and title', field('Border', slide('border', 30), colour('borderColor')), field('Border style', choose(plain(BORDERS, 'solid'), d.borderStyle, (v) => { d.borderStyle = v; })), field('Title bar', line('title', 60), colour('titleColor'))),
+        part('Text', field('Font', choose(plain(FONTS, 'segoe'), st.font || '', (v) => { st.font = v; })), field('Printed text', number('textSize', 5, 400), colour('textColor')), el('div', { className: 'turns' }, turn('bold', 'Bold'), turn('italic', 'Italic'), turn('under', 'Underline')),
+          field('Line up', choose([['left', ''], ['center', 'center'], ['right', 'right']], st.align || '', (v) => { st.align = v; })), field('Outline', sslide('outline', 12), scolour('outlineColor', '#000000')), field('Shadow', sslide('shadow', 20), scolour('shadowColor', '#000000')), field('Glow', sslide('glow', 20)), field('Fade into another color', tint, second), field('Space between letters', sslide('spacing', 20)), field('Space around', slide('pad', 80))),
+        part('What it does', check('auto', 'Show it when the script starts'), check('drag', 'I can drag it with the mouse'), check('close', 'It has a close button'), check('through', 'Clicks go through it')),
         btn('Remove this screen', 'ghost', () => { all.splice(all.indexOf(d), 1); draw(); }));
       update();
     };
@@ -561,11 +592,13 @@ function screenMoved(m) {
 }
 
 // ---- skins and backgrounds ----
+const backUrl = (name, w, h) => `/api/back/${name}?w=${w}&h=${h}&t=${token}`;
 function applyLook(l = settings) {
   const skin = SKINS[l.skin] ? l.skin : 'classic', back = BACKDROPS[l.backdrop] || BACKDROPS.dots, own = l.backdrop === 'custom' && l.picture;
   if (ws.getTheme().name !== 'bc_' + skin) ws.setTheme(theme(skin));
   document.body.className = document.body.className.replace(/\bskin-\w+/g, '').trim() + ' skin-' + skin;
-  $('backdrop').style.background = own ? `url("${assetUrl(l.picture)}") center/cover` : back.css;
+  const url = own ? assetUrl(l.picture) : backUrl(BACKDROPS[l.backdrop] ? l.backdrop : 'dots', Math.min(2560, Math.round(screen.width * devicePixelRatio) || 1600), Math.min(1600, Math.round(screen.height * devicePixelRatio) || 900));
+  if (applyLook.url !== url) { applyLook.url = url; $('backdrop').style.background = `url("${url}") center/cover`; }
   $('backdrop').style.setProperty('--dim', own || back.dark ? (l.dim || 0) / 100 : 0);
 }
 $('look').onclick = async () => {
@@ -573,7 +606,7 @@ $('look').onclick = async () => {
   let note = '';
   for (;;) {
     const act = await openDialog((done) => {
-      const skins = el('div', { className: 'looks' }), backs = el('div', { className: 'looks' });
+      const skins = el('div', { className: 'looks' }), backs = el('div', { className: 'looks backs' });
       const pick = (box, me) => { for (const x of box.children) x.classList.toggle('on', x === me); applyLook(l); };
       for (const [id, s] of Object.entries(SKINS)) {
         const t = btn('', 'tile' + (id === l.skin ? ' on' : ''), () => { l.skin = id; pick(skins, t); });
@@ -581,7 +614,7 @@ $('look').onclick = async () => {
         skins.append(t);
       }
       const back = (id, name, css) => { const t = btn('', 'tile' + (id === l.backdrop ? ' on' : ''), () => { l.backdrop = id; pick(backs, t); }), i = el('span', { className: 'scene' }); i.style.background = css; t.append(i, name); backs.append(t); };
-      for (const [id, b] of Object.entries(BACKDROPS)) back(id, b.name, b.css);
+      for (const [id, b] of Object.entries(BACKDROPS)) back(id, b.name, `url("${backUrl(id, 240, 100)}") center/cover`);
       if (l.picture) back('custom', 'Yours', `url("${assetUrl(l.picture)}") center/cover`);
       const dim = el('input', { type: 'range', min: 0, max: 80, value: l.dim || 0, ariaLabel: 'Darken the background' });
       dim.oninput = () => { l.dim = +dim.value; applyLook(l); };
@@ -606,7 +639,7 @@ $('run').onclick = async () => {
   try {
     if (state !== 'idle') return await api('POST', 'stop');
     Blockly.hideChaff();
-    program = { ...compile(ws), screens: current ? current.screens : [] };
+    program = build();
     await sync();
     await api('POST', 'run');
   } catch (e) { oops(e); }
@@ -616,14 +649,17 @@ $('redo').onclick = () => ws.undo(true);
 function showCode() { $('codepane').hidden = !settings.showCode; $('code').ariaPressed = String(settings.showCode); Blockly.svgResize(ws); }
 $('code').onclick = () => { settings.showCode = !settings.showCode; showCode(); api('PUT', 'settings', settings).catch(oops); };
 $('settings').onclick = async () => {
-  let key = settings.startKey, secs = settings.countdown, note = '';
+  let key = settings.startKey, secs = settings.countdown, note = '', labs = !!settings.labs;
   for (;;) {
     const r = await openDialog((done) => {
       const c = el('input', { type: 'number', min: 0, max: 30, value: secs, ariaLabel: 'Countdown in seconds' });
       c.oninput = () => { secs = Math.max(0, Math.min(30, Math.round(+c.value || 0))); };
+      const lab = el('input', { type: 'checkbox', checked: labs, id: 'labs' });
+      lab.onchange = () => { labs = lab.checked; };
       return [el('h3', { textContent: 'Settings' }),
         el('div', { className: 'field' }, el('div', {}, 'Start and stop key', el('small', { textContent: 'Works in any program, even when this window is hidden.' })), btn(label(key), 'ghost', () => done('key'))),
         el('div', { className: 'field' }, el('div', {}, 'Countdown after pressing Start', el('small', { textContent: 'Seconds to switch to another window. The key above starts at once.' })), c),
+        el('label', { className: 'field' }, el('div', {}, 'Experimental blocks', el('small', { textContent: 'Adds the 3D tracking drawer. These blocks make guesses and can be wrong. When this is off, scripts skip them.' })), lab),
         el('div', { className: 'field' }, el('div', {}, 'Version ' + myVersion, el('small', { textContent: note || 'The app looks for updates by itself.' })), btn('Check for updates', 'ghost', () => done('check'))),
         row(btn('Cancel', 'ghost', () => done(null)), btn('Save', 'solid', () => done('save')))];
     });
@@ -642,12 +678,19 @@ $('settings').onclick = async () => {
     }
     if (r === 'save') {
       settings.startKey = key; settings.countdown = secs;
+      if (labs !== !!settings.labs) { settings.labs = labs; showLabs(); refresh(); message(labs ? 'Experimental blocks are on. Look for the 3D tracking drawer.' : 'Experimental blocks are off.'); }
       $('runkey').textContent = label(key);
       api('PUT', 'settings', settings).catch(oops);
     }
     return;
   }
 };
+
+function showLabs() { ws.updateToolbox(toolbox(settings.labs)); }
+const tracking = createTracking({ api, openDialog, message, oops, confirmBox, ask,
+  getSettings: () => ({ ...settings, keyName: label(settings.startKey) }),
+  saveSettings: (o) => { Object.assign(settings, o); api('PUT', 'settings', settings).catch(oops); } });
+hooks.chooseWorld = (now) => (state === 'idle' ? tracking.open(true, now) : null);
 
 function setState(d) {
   const was = state;
@@ -693,12 +736,12 @@ async function askUpdate() {
 $('update').onclick = askUpdate;
 
 // ---- preview ----
-const LOOKS = /"op":"(pixel_is|find_image|image_visible|scr_view)"/;
+const LOOKS = /"op":"(pixel_is|color_at|find_image|image_visible|scr_view)"/;
 const preview = createPreview({ api, onError: oops, onMark: mark,
   async start() {
     if (state !== 'idle') throw new Error('stop the script first');
     Blockly.hideChaff();
-    program = { ...compile(ws), screens: current ? current.screens : [] };
+    program = build();
     await sync();
     return LOOKS.test(JSON.stringify(program));
   } });
@@ -710,6 +753,7 @@ function listen() {
     if (type === 'sim') preview.handle(data);
     if (type === 'state') setState(data);
     if (type === 'active') mark(data);
+    if (type === 'track') tracking.handle(data);
     if (type === 'update') { update = data; offerUpdate(); }
     if (type === 'updating') { const n = $('updpct'); if (n) n.textContent = `Downloading… ${data}%`; }
     if (type === 'audio') sound.handle(data, assetUrl).catch(oops).finally(() => { if (data.id) api('POST', 'audio/done?id=' + data.id).catch(() => {}); });
@@ -722,6 +766,7 @@ function listen() {
   settings = await api('GET', 'settings');
   $('runkey').textContent = label(settings.startKey);
   showCode();
+  if (settings.labs) showLabs();
   applyLook();
   scripts = await api('GET', 'scripts');
   if (!scripts.length) for (const t of templates.slice(0, 2)) await create(t.name, t.ws, false);

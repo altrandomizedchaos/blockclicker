@@ -1,13 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"image"
 	"math"
 	"math/rand"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,10 @@ type Node struct {
 	Fields map[string]string  `json:"f"`
 	Values map[string]*Node   `json:"v"`
 	Stacks map[string][]*Node `json:"s"`
+
+	x    expr // the block as a function, when it gives a value
+	list func(*stack) *list
+	slot func(*stack) *slot
 }
 
 type Hat struct {
@@ -51,11 +56,16 @@ type Hat struct {
 	Key    string  `json:"key"`  // the key, or the text on a mini screen button
 	Screen string  `json:"screen"`
 	Body   []*Node `json:"body"`
+	code   []step
 }
 
 type Program struct {
 	Hats    []Hat    `json:"hats"`
 	Screens []Design `json:"screens"`
+	Script  string   `json:"script"` // which script this is, for remembered values
+	Labs    bool     `json:"labs"`   // experimental blocks are turned on
+
+	vars, lists map[string]int
 }
 
 type Event struct {
@@ -76,6 +86,8 @@ type Engine struct {
 	picking  bool
 	startKey uint16
 	screens  *Screens
+	memory   func(script, id string, save *[]V) []V // remembered variables and lists
+	track    *Tracker
 	preempt  func() bool                                               // lets the start/stop key end a preview instead of starting for real
 	sound    func(ctx context.Context, wait bool, data map[string]any) // plays in the editor window
 
@@ -85,8 +97,22 @@ type Engine struct {
 	lastSent map[uint16]time.Time // keys this app pressed, so they never count as the user's
 }
 
+// forget is the memory of a preview: values are remembered until the preview closes.
+func forget() func(script, id string, save *[]V) []V {
+	var mu sync.Mutex
+	kept := map[string][]V{}
+	return func(script, id string, save *[]V) []V {
+		mu.Lock()
+		defer mu.Unlock()
+		if save != nil {
+			kept[script+id] = *save
+		}
+		return append([]V(nil), kept[script+id]...)
+	}
+}
+
 func NewEngine(be Backend, emit func(Event)) *Engine {
-	return &Engine{be: be, emit: emit, state: "idle", startKey: keyCodes["F6"],
+	return &Engine{memory: forget(), track: &Tracker{tell: func(Event) {}}, be: be, emit: emit, state: "idle", startKey: keyCodes["F6"],
 		heldKeys: map[uint16]int{}, heldBtns: map[string]int{}, lastSent: map[uint16]time.Time{}}
 }
 
@@ -171,6 +197,9 @@ func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Progra
 	stopped := false
 	defer func() {
 		e.releaseAll()
+		if on, script := e.track.On(); on && script {
+			e.track.Stop()
+		}
 		e.screens.Reset(nil)
 		if stopped {
 			e.sound(context.Background(), false, map[string]any{"op": "stop"})
@@ -191,7 +220,9 @@ func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Progra
 	e.sound(ctx, false, map[string]any{"op": "volume", "n": 100})
 	e.setState("running", nil)
 
-	r := &runner{e: e, ctx: ctx, cancel: cancel, vars: map[string]any{}, active: map[string]string{}, lists: map[string][]any{}, images: map[string]*picture{}, t0: time.Now()}
+	r := &runner{e: e, ctx: ctx, cancel: cancel, prog: &prog, vars: make([]slot, len(prog.vars)), lists: make([]list, len(prog.lists)), images: map[string]*picture{}}
+	r.t0.Store(time.Now().UnixNano())
+	defer context.AfterFunc(ctx, func() { r.dead.Store(true) })()
 	var hl sync.WaitGroup
 	hl.Add(1)
 	hlStop := make(chan struct{})
@@ -217,7 +248,7 @@ func (e *Engine) run(ctx context.Context, cancel context.CancelFunc, prog Progra
 			continue
 		}
 		wg.Add(1)
-		go func() { defer wg.Done(); r.stack(h) }()
+		go func() { defer wg.Done(); r.start(h) }()
 	}
 	if listening {
 		e.log("info", "Waiting for your keys or buttons. Press Stop when you're done.")
@@ -278,6 +309,14 @@ func (e *Engine) userDown(vk uint16) bool {
 	return !held && !recent && e.be.IsDown(vk)
 }
 
+// userButton reports whether the person (not this app) is holding a mouse button.
+func (e *Engine) userButton(b string) bool {
+	e.inMu.Lock()
+	held := e.heldBtns[b] > 0
+	e.inMu.Unlock()
+	return !held && e.be.IsDown(map[string]uint16{"left": 1, "right": 2, "middle": 4, "back": 5, "forward": 6}[b])
+}
+
 // HotkeyLoop watches the start/stop key everywhere in Windows.
 func (e *Engine) HotkeyLoop(countdownErr func(error)) {
 	was := true // needs a release first, so a key held at launch does nothing
@@ -321,32 +360,39 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // ---- interpreter ----
 
+// runner is one run of a script. Each of its stacks of blocks is a stack.
 type runner struct {
 	e      *Engine
 	ctx    context.Context
 	cancel context.CancelFunc
+	dead   atomic.Bool // the same as ctx being over, but much quicker to check
+	prog   *Program
+	vars   []slot
+	lists  []list
+	t0     atomic.Int64
 
-	mu     sync.Mutex
-	vars   map[string]any
-	lists  map[string][]any
-	active map[string]string
-	t0     time.Time
-	warned bool
-	images map[string]*picture
+	mu      sync.Mutex
+	stacks  []*stack
+	warned  bool
+	images  map[string]*picture
+	spot    *Pos // the remembered mouse place
+	unknown map[string]bool
+	noLabs  atomic.Bool
 }
-
-// Pos is a place on the screen. A failed search gives nil instead.
-type Pos struct{ X, Y float64 }
 
 type picture struct {
 	once    sync.Once
 	needle  *Needle
 	err     error
 	missing atomic.Bool // already told the person it isn't on the screen
+
+	mu    sync.Mutex
+	shot  Shot // the last screen that was searched, and what was there
+	found []Match
 }
 
-// find looks for a block's image and returns nil when nothing is alike enough.
-func (r *runner) find(n *Node) any {
+// find looks for a block's image and gives nothing when nothing is alike enough.
+func (r *stack) find(n *Node) V {
 	src := n.Fields["IMG"]
 	r.mu.Lock()
 	p := r.images[src]
@@ -362,22 +408,32 @@ func (r *runner) find(n *Node) any {
 	})
 	if p.err != nil {
 		sleep(r.ctx, 10*time.Millisecond)
-		return nil
+		return V{}
 	}
 	need := math.Min(math.Max(r.num(n, "MIN"), 1), 100) / 100
-	if m, ok := bestMatch(r.e.be, r.e.be.Capture(), p.needle); ok && m.Score >= need-0.005 {
+	if m, ok := bestMatch(r.e.be, p.search(r.e.be.Capture())); ok && m.Score >= need-0.005 {
 		p.missing.Store(false)
-		return Pos{float64(m.X), float64(m.Y)}
+		return At(Pos{float64(m.X), float64(m.Y)})
 	}
 	if n.Op == "find_image" && !p.missing.Swap(true) {
 		r.e.log("info", "The image isn't on the screen right now. Blocks that need its position are skipped until it is.")
 	}
-	return nil
+	return V{}
+}
+
+// search looks through the screen, unless not one pixel has changed since the last time.
+func (p *picture) search(shot Shot) []Match {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if o := p.shot; o.W != shot.W || o.H != shot.H || o.X0 != shot.X0 || o.Y0 != shot.Y0 || len(shot.Pix) == 0 || !bytes.Equal(o.Pix, shot.Pix) {
+		p.shot, p.found = shot, Find(shot, p.needle)
+	}
+	return p.found
 }
 
 // bestMatch ignores the editor's own window, which shows the image inside the block.
-func bestMatch(be Backend, shot Shot, n *Needle) (Match, bool) {
-	for _, m := range Find(shot, n) {
+func bestMatch(be Backend, found []Match) (Match, bool) {
+	for _, m := range found {
 		if !be.OwnsPoint(m.X, m.Y) {
 			return m, true
 		}
@@ -386,17 +442,21 @@ func bestMatch(be Backend, shot Shot, n *Needle) (Match, bool) {
 }
 
 // pos reads a position slot. ok is false when there's nothing to point at.
-func (r *runner) pos(n *Node, name string) (x, y int, ok bool) {
-	p, ok := r.val(n, name).(Pos)
-	lim := func(v float64) int { return int(math.Round(math.Min(math.Max(v, -1e6), 1e6))) }
-	return lim(p.X), lim(p.Y), ok
+func (r *stack) pos(n *Node, name string) (x, y int, ok bool) {
+	p, ok := r.val(n, name).pos()
+	return whole(p.X), whole(p.Y), ok
 }
+
+// whole turns a screen coordinate from a script into a sensible whole number.
+func whole(v float64) int { return int(math.Round(clamp(v, -1e6, 1e6))) }
 
 type signal int
 
 const (
 	next      signal = iota
 	stopStack        // "stop this stack"
+	stopLoop         // "leave this loop"
+	stopRound        // "skip to the next round"
 	stopAll
 )
 
@@ -404,9 +464,11 @@ func (r *runner) highlightLoop(stop chan struct{}) {
 	last := ""
 	send := func() {
 		r.mu.Lock()
-		ids := make([]string, 0, len(r.active))
-		for _, id := range r.active {
-			ids = append(ids, id)
+		ids := make([]string, 0, len(r.stacks))
+		for _, s := range r.stacks {
+			if id := s.active.Load(); id != nil {
+				ids = append(ids, *id)
+			}
 		}
 		r.mu.Unlock()
 		if s := strings.Join(ids, "|"); s != last {
@@ -427,10 +489,15 @@ func (r *runner) highlightLoop(stop chan struct{}) {
 	}
 }
 
-func (r *runner) stack(h Hat) {
-	r.body(h.ID, h.Body)
+// start runs a stack from its yellow block down to its end.
+func (r *runner) start(h Hat) {
+	s := &stack{runner: r}
 	r.mu.Lock()
-	delete(r.active, h.ID)
+	r.stacks = append(r.stacks, s)
+	r.mu.Unlock()
+	s.run(h.code)
+	r.mu.Lock()
+	r.stacks = slices.DeleteFunc(r.stacks, func(o *stack) bool { return o == s })
 	r.mu.Unlock()
 }
 
@@ -440,43 +507,11 @@ func (r *runner) keyHat(h Hat) {
 	for sleep(r.ctx, 8*time.Millisecond) {
 		now := r.e.userDown(vk)
 		if now && !was {
-			r.stack(h)
+			r.start(h)
 			now = r.e.userDown(vk)
 		}
 		was = now
 	}
-}
-
-func (r *runner) body(hat string, nodes []*Node) signal {
-	for _, n := range nodes {
-		if r.ctx.Err() != nil {
-			return stopAll
-		}
-		r.mu.Lock()
-		r.active[hat] = n.ID
-		r.mu.Unlock()
-		if s := r.exec(hat, n); s != next {
-			return s
-		}
-	}
-	return next
-}
-
-// loop runs body until cond says stop, and always lets the computer breathe.
-func (r *runner) loop(hat string, n *Node, more func(i int) bool) signal {
-	for i := 0; more(i); i++ {
-		t := time.Now()
-		if s := r.body(hat, n.Stacks["DO"]); s != next {
-			return s
-		}
-		if time.Since(t) < time.Millisecond && !sleep(r.ctx, time.Millisecond) {
-			return stopAll
-		}
-		if r.ctx.Err() != nil {
-			return stopAll
-		}
-	}
-	return next
 }
 
 func (r *runner) blocked(byFocus bool) bool {
@@ -512,16 +547,66 @@ func (r *runner) click(btn string) {
 	r.e.button(btn, false)
 }
 
-func (r *runner) secs(n *Node, name string) time.Duration {
-	s := r.num(n, name)
-	return time.Duration(math.Min(math.Max(s, 0), 1e7) * float64(time.Second))
+func (r *stack) val(n *Node, name string) V {
+	if c := n.Values[name]; c != nil {
+		return c.x.v(r)
+	}
+	return V{}
 }
 
-func (r *runner) coord(n *Node, name string) int {
-	return int(math.Round(math.Min(math.Max(r.num(n, name), -1e6), 1e6)))
+func (r *stack) num(n *Node, name string) float64 {
+	if c := n.Values[name]; c != nil {
+		return c.x.n(r)
+	}
+	return 0
 }
 
-func (r *runner) glide(d time.Duration, x1, y1 int) signal {
+func (r *stack) str(n *Node, name string) string         { return toStr(r.val(n, name)) }
+func (r *stack) secs(n *Node, name string) time.Duration { return seconds(r.num(n, name)) }
+func (r *stack) coord(n *Node, name string) int          { return whole(r.num(n, name)) }
+
+// path moves the mouse along a line that at gives for every moment from 0 to 1.
+func (r *stack) path(d time.Duration, at func(p float64) (x, y int)) signal {
+	for t0 := time.Now(); time.Since(t0) < d; {
+		r.e.be.MoveTo(at(float64(time.Since(t0)) / float64(d)))
+		if !sleep(r.ctx, 8*time.Millisecond) {
+			return stopAll
+		}
+	}
+	if r.ctx.Err() != nil {
+		return stopAll
+	}
+	r.e.be.MoveTo(at(1))
+	return next
+}
+
+func (r *stack) scroll(dir string, k int) signal {
+	if r.blocked(false) {
+		return next
+	}
+	sgn := 1
+	if k < 0 {
+		k, sgn = -k, -1
+	}
+	dx, dy := 0, sgn
+	switch dir {
+	case "down":
+		dy = -sgn
+	case "left":
+		dx, dy = -sgn, 0
+	case "right":
+		dx, dy = sgn, 0
+	}
+	for i := 0; i < k; i++ {
+		r.e.be.Scroll(dx, dy)
+		if !sleep(r.ctx, 10*time.Millisecond) {
+			return stopAll
+		}
+	}
+	return next
+}
+
+func (r *stack) glide(d time.Duration, x1, y1 int) signal {
 	be := r.e.be
 	x0, y0 := be.CursorPos()
 	for t0 := time.Now(); time.Since(t0) < d; {
@@ -538,7 +623,14 @@ func (r *runner) glide(d time.Duration, x1, y1 int) signal {
 	return next
 }
 
-func (r *runner) exec(hat string, n *Node) signal {
+// exec runs a block that reaches outside: the mouse, keys, screen or sound.
+func (r *stack) exec(n *Node) signal {
+	if strings.HasPrefix(n.Op, "t3d_") {
+		if r.labs() {
+			r.track(n)
+		}
+		return next
+	}
 	e, f := r.e, n.Fields
 	switch n.Op {
 	case "mouse_click":
@@ -572,6 +664,149 @@ func (r *runner) exec(hat string, n *Node) signal {
 		if x, y, ok := r.pos(n, "POS"); ok {
 			return r.glide(r.secs(n, "SECS"), x, y)
 		}
+	case "click_times":
+		for i, k := 0, whole(r.num(n, "N")); i < k; i++ {
+			gap := r.secs(n, "SECS")
+			if i > 0 && !sleep(r.ctx, gap) {
+				return stopAll
+			}
+			r.click(f["BTN"])
+		}
+	case "click_hold":
+		if !r.blocked(false) {
+			e.button(f["BTN"], true)
+			sleep(r.ctx, r.secs(n, "SECS"))
+			e.button(f["BTN"], false)
+		}
+	case "click_near":
+		x, y, ok := r.pos(n, "POS")
+		if ok {
+			d, a := math.Sqrt(rand.Float64())*math.Abs(r.num(n, "BY")), rand.Float64()*2*math.Pi
+			e.be.MoveTo(whole(float64(x)+d*math.Cos(a)), whole(float64(y)+d*math.Sin(a)))
+			if sleep(r.ctx, 8*time.Millisecond) {
+				r.click(f["BTN"])
+			}
+		}
+	case "drag_pos":
+		x0, y0, ok := r.pos(n, "A")
+		x1, y1, ok2 := r.pos(n, "B")
+		if !ok || !ok2 {
+			break
+		}
+		d := r.secs(n, "SECS")
+		e.be.MoveTo(x0, y0)
+		sleep(r.ctx, 30*time.Millisecond)
+		if r.ctx.Err() != nil || r.blocked(false) {
+			break
+		}
+		e.button(f["BTN"], true)
+		sleep(r.ctx, 30*time.Millisecond) // programs need a moment to notice that a drag has begun
+		r.glide(d, x1, y1)
+		sleep(r.ctx, 30*time.Millisecond)
+		e.button(f["BTN"], false)
+	case "move_random":
+		x0, y0, ok := r.pos(n, "A")
+		x1, y1, ok2 := r.pos(n, "B")
+		if ok && ok2 {
+			e.be.MoveTo(int(pickRandom(float64(x0), float64(x1))), int(pickRandom(float64(y0), float64(y1))))
+		}
+	case "move_place":
+		x, y, w, h := e.be.Screen()
+		dx, dy := .5, .5
+		if p := f["WHERE"]; p != "middle" {
+			dx, dy = map[byte]float64{'l': 0, 'r': 1, 'm': .5}[orElse(p, "mm")[1]], map[byte]float64{'t': 0, 'b': 1, 'm': .5}[orElse(p, "mm")[0]]
+		}
+		e.be.MoveTo(x+int(dx*float64(w-1)), y+int(dy*float64(h-1)))
+	case "glide_curve": // like a hand: a slight bend, slow at both ends
+		x1, y1, ok := r.pos(n, "POS")
+		if !ok {
+			break
+		}
+		x0, y0 := e.be.CursorPos()
+		dx, dy, bend := float64(x1-x0), float64(y1-y0), (rand.Float64()-.5)*.5
+		return r.path(r.secs(n, "SECS"), func(p float64) (int, int) {
+			p = p * p * (3 - 2*p)
+			b := bend * 4 * p * (1 - p) * .5
+			return x0 + int(math.Round(p*dx-b*dy)), y0 + int(math.Round(p*dy+b*dx))
+		})
+	case "mouse_circle":
+		x, y, ok := r.pos(n, "POS")
+		if !ok {
+			break
+		}
+		size, turns := r.num(n, "BY"), r.num(n, "N")
+		return r.path(r.secs(n, "SECS"), func(p float64) (int, int) {
+			s, c := math.Sincos(p * turns * 2 * math.Pi)
+			return whole(float64(x) + size*c), whole(float64(y) + size*s)
+		})
+	case "mouse_shake":
+		x, y := e.be.CursorPos()
+		by := math.Abs(r.num(n, "BY"))
+		if r.path(r.secs(n, "SECS"), func(p float64) (int, int) {
+			if p >= 1 {
+				return x, y
+			}
+			return whole(float64(x) + (rand.Float64()*2-1)*by), whole(float64(y) + (rand.Float64()*2-1)*by)
+		}) == stopAll {
+			return stopAll
+		}
+	case "mouse_turn": // moves by small steps, which is what turns the view in 3D games
+		dx, dy, d := r.num(n, "X"), r.num(n, "Y"), r.secs(n, "SECS")
+		var gx, gy float64
+		for t0 := time.Now(); ; {
+			p := 1.0
+			if d > 0 {
+				p = math.Min(1, float64(time.Since(t0))/float64(d))
+			}
+			sx, sy := math.Round(clamp(dx, -1e6, 1e6)*p)-gx, math.Round(clamp(dy, -1e6, 1e6)*p)-gy
+			if sx != 0 || sy != 0 {
+				e.be.MoveBy(int(sx), int(sy))
+				gx, gy = gx+sx, gy+sy
+			}
+			if p >= 1 {
+				break
+			}
+			if !sleep(r.ctx, 8*time.Millisecond) {
+				return stopAll
+			}
+		}
+	case "scroll_pos":
+		if x, y, ok := r.pos(n, "POS"); ok {
+			e.be.MoveTo(x, y)
+			if sleep(r.ctx, 8*time.Millisecond) {
+				return r.scroll(f["DIR"], r.coord(n, "N"))
+			}
+		}
+	case "mouse_save":
+		x, y := e.be.CursorPos()
+		r.mu.Lock()
+		r.spot = &Pos{float64(x), float64(y)}
+		r.mu.Unlock()
+	case "mouse_back":
+		r.mu.Lock()
+		p := r.spot
+		r.mu.Unlock()
+		if p != nil {
+			e.be.MoveTo(whole(p.X), whole(p.Y))
+		}
+
+	case "var_save", "list_save":
+		if n.Op == "var_save" {
+			v := []V{n.slot(r).get()}
+			e.memory(r.prog.Script, "v"+f["VAR"], &v)
+		} else {
+			v := n.list(r).copy()
+			e.memory(r.prog.Script, "l"+f["LIST"], &v)
+		}
+	case "var_load", "list_load":
+		r.changed++
+		if n.Op == "var_load" {
+			if v := e.memory(r.prog.Script, "v"+f["VAR"], nil); len(v) == 1 {
+				n.slot(r).set(v[0])
+			}
+		} else if v := e.memory(r.prog.Script, "l"+f["LIST"], nil); v != nil {
+			n.list(r).edit(func([]V) []V { return v })
+		}
 	case "mouse_move":
 		e.be.MoveTo(r.coord(n, "X"), r.coord(n, "Y"))
 	case "mouse_move_by":
@@ -585,29 +820,7 @@ func (r *runner) exec(hat string, n *Node) signal {
 			e.button(f["BTN"], true)
 		}
 	case "mouse_scroll":
-		k := r.coord(n, "N")
-		if r.blocked(false) {
-			break
-		}
-		sgn := 1
-		if k < 0 {
-			k, sgn = -k, -1
-		}
-		dx, dy := 0, sgn
-		switch f["DIR"] {
-		case "down":
-			dy = -sgn
-		case "left":
-			dx, dy = -sgn, 0
-		case "right":
-			dx, dy = sgn, 0
-		}
-		for i := 0; i < k; i++ {
-			e.be.Scroll(dx, dy)
-			if !sleep(r.ctx, 10*time.Millisecond) {
-				return stopAll
-			}
-		}
+		return r.scroll(f["DIR"], r.coord(n, "N"))
 
 	case "key_press":
 		r.pressKeys(25*time.Millisecond, f["KEY"])
@@ -639,73 +852,36 @@ func (r *runner) exec(hat string, n *Node) signal {
 			sleep(r.ctx, 12*time.Millisecond)
 		}
 
-	case "wait":
-		sleep(r.ctx, r.secs(n, "SECS"))
-	case "wait_random":
-		a, b := r.secs(n, "A"), r.secs(n, "B")
-		if a > b {
-			a, b = b, a
-		}
-		sleep(r.ctx, a+time.Duration(rand.Float64()*float64(b-a)))
-	case "repeat":
-		times := r.num(n, "TIMES")
-		return r.loop(hat, n, func(i int) bool { return float64(i) < math.Round(times) })
-	case "forever":
-		return r.loop(hat, n, func(int) bool { return true })
-	case "repeat_until":
-		return r.loop(hat, n, func(int) bool { return !toBool(r.val(n, "COND")) })
-	case "wait_until":
-		t := time.Now()
-		for !toBool(r.val(n, "COND")) {
-			// Searching the screen is work, so rest as long as the check took.
-			if !sleep(r.ctx, max(10*time.Millisecond, time.Since(t))) {
-				return stopAll
-			}
-			t = time.Now()
-		}
-	case "if":
-		if toBool(r.val(n, "COND")) {
-			return r.body(hat, n.Stacks["DO"])
-		}
-	case "if_else":
-		if toBool(r.val(n, "COND")) {
-			return r.body(hat, n.Stacks["DO"])
-		}
-		return r.body(hat, n.Stacks["ELSE"])
-	case "stop":
-		if f["WHAT"] == "all" {
-			r.cancel()
-			return stopAll
-		}
-		return stopStack
-
-	case "reset_timer":
-		r.mu.Lock()
-		r.t0 = time.Now()
-		r.mu.Unlock()
 	case "say":
 		e.log("say", toStr(r.val(n, "TEXT")))
 		sleep(r.ctx, time.Millisecond)
-	case "variables_set":
-		v := r.val(n, "VALUE")
-		r.mu.Lock()
-		r.vars[f["VAR"]] = v
-		r.mu.Unlock()
-	case "math_change":
-		d := r.num(n, "DELTA")
-		r.mu.Lock()
-		r.vars[f["VAR"]] = toNum(r.vars[f["VAR"]]) + d
-		r.mu.Unlock()
 	default:
 		if r.more(n) {
 			break
 		}
-		e.log("warn", "This version doesn't know the block “"+n.Op+"”, so it was skipped.")
+		r.mu.Lock()
+		told := r.unknown[n.Op]
+		if r.unknown == nil {
+			r.unknown = map[string]bool{}
+		}
+		r.unknown[n.Op] = true
+		r.mu.Unlock()
+		if !told {
+			e.log("warn", "This version doesn't know the block “"+n.Op+"”, so it was skipped.")
+		}
 	}
 	if r.ctx.Err() != nil {
 		return stopAll
 	}
 	return next
+}
+
+// labs reports whether experimental blocks may run, and tells the person once when they may not.
+func (r *stack) labs() bool {
+	if !r.prog.Labs && !r.noLabs.Swap(true) {
+		r.e.log("warn", "This script uses experimental blocks, but they are turned off in Settings. They were skipped.")
+	}
+	return r.prog.Labs
 }
 
 func (r *runner) pressKeys(hold time.Duration, codes ...string) {
@@ -725,178 +901,65 @@ func (r *runner) pressKeys(hold time.Duration, codes ...string) {
 	}
 }
 
-func (r *runner) num(n *Node, name string) float64 { return toNum(r.val(n, name)) }
-
-func (r *runner) val(n *Node, name string) any {
-	c := n.Values[name]
-	if c == nil {
-		return nil
+// sense answers blocks that look at the outside world.
+func (r *stack) sense(c *Node) V {
+	if strings.HasPrefix(c.Op, "t3d_") {
+		if !r.labs() {
+			return Num(0)
+		}
+		return r.e.track.ask(r, c)
 	}
 	f := c.Fields
 	switch c.Op {
-	case "math_number":
-		return toNum(f["NUM"])
-	case "text":
-		return f["TEXT"]
-	case "variables_get":
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if v := r.vars[f["VAR"]]; v != nil {
-			return v
-		}
-		return 0.0
 	case "mouse_pos":
 		x, y := r.e.be.CursorPos()
 		if f["AXIS"] == "y" {
-			return float64(y)
+			return Num(float64(y))
 		}
-		return float64(x)
+		return Num(float64(x))
+	case "mouse_here":
+		x, y := r.e.be.CursorPos()
+		return At(Pos{float64(x), float64(y)})
+	case "mouse_near":
+		x, y := r.e.be.CursorPos()
+		px, py, ok := r.pos(c, "POS")
+		return Bool(ok && math.Hypot(float64(px-x), float64(py-y)) <= r.num(c, "BY"))
 	case "key_down":
-		return r.e.userDown(keyCodes[f["KEY"]])
+		return Bool(r.e.userDown(keyCodes[f["KEY"]]))
+	case "mouse_down":
+		return Bool(r.e.userButton(f["BTN"]))
 	case "pixel_is":
 		cr, cg, cb := r.e.be.Pixel(r.coord(c, "X"), r.coord(c, "Y"))
-		var wr, wg, wb int
-		fmt.Sscanf(strings.TrimPrefix(f["COLOR"], "#"), "%02x%02x%02x", &wr, &wg, &wb)
+		w := hexColor(f["COLOR"])
 		const tol = 12
-		near := func(a uint8, b int) bool { d := int(a) - b; return d <= tol && d >= -tol }
-		return near(cr, wr) && near(cg, wg) && near(cb, wb)
-	case "position":
-		return Pos{r.num(c, "X"), r.num(c, "Y")}
+		near := func(a, b uint8) bool { d := int(a) - int(b); return d <= tol && d >= -tol }
+		return Bool(near(cr, w.R) && near(cg, w.G) && near(cb, w.B))
+	case "color_at":
+		x, y, ok := r.pos(c, "POS")
+		if !ok {
+			return Str("")
+		}
+		cr, cg, cb := r.e.be.Pixel(x, y)
+		return Str(fmt.Sprintf("#%02x%02x%02x", cr, cg, cb))
+	case "screen_size":
+		_, _, w, h := r.e.be.Screen()
+		if f["PROP"] == "h" {
+			return Num(float64(h))
+		}
+		return Num(float64(w))
 	case "find_image":
 		return r.find(c)
 	case "image_visible":
-		return r.find(c) != nil
-	case "pos_found":
-		_, ok := r.val(c, "POS").(Pos)
-		return ok
-	case "pos_axis":
-		p, _ := r.val(c, "POS").(Pos)
-		if f["AXIS"] == "y" {
-			return p.Y
-		}
-		return p.X
-	case "timer":
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return math.Round(time.Since(r.t0).Seconds()*1000) / 1000
-	case "random":
-		a, b := r.num(c, "A"), r.num(c, "B")
-		if a > b {
-			a, b = b, a
-		}
-		if a == math.Trunc(a) && b == math.Trunc(b) {
-			return a + math.Floor(rand.Float64()*(b-a+1))
-		}
-		return a + rand.Float64()*(b-a)
-	case "arith":
-		a, b := r.num(c, "A"), r.num(c, "B")
-		switch f["OP"] {
-		case "-":
-			a -= b
-		case "*":
-			a *= b
-		case "/":
-			a /= b
-		case "%":
-			if a = math.Mod(a, b); a != 0 && (a < 0) != (b < 0) {
-				a += b
-			}
-		default:
-			a += b
-		}
-		if math.IsNaN(a) || math.IsInf(a, 0) { // dividing by zero gives 0 instead of a surprise
-			return 0.0
-		}
-		return a
-	case "round":
-		return math.Round(r.num(c, "A"))
-	case "compare":
-		a, b := r.val(c, "A"), r.val(c, "B")
-		cmp := strings.Compare(strings.ToLower(toStr(a)), strings.ToLower(toStr(b)))
-		if x, ok := asNum(a); ok {
-			if y, ok := asNum(b); ok {
-				cmp = 0
-				if x < y {
-					cmp = -1
-				} else if x > y {
-					cmp = 1
-				}
-			}
-		}
-		switch f["OP"] {
-		case "<":
-			return cmp < 0
-		case ">":
-			return cmp > 0
-		}
-		return cmp == 0
-	case "logic":
-		a := toBool(r.val(c, "A"))
-		if f["OP"] == "or" {
-			return a || toBool(r.val(c, "B"))
-		}
-		return a && toBool(r.val(c, "B"))
-	case "not":
-		return !toBool(r.val(c, "A"))
-	case "join":
-		return toStr(r.val(c, "A")) + toStr(r.val(c, "B"))
+		return Bool(r.find(c).k == kPos)
 	}
 	return r.moreVal(c)
-}
-
-func asNum(v any) (float64, bool) {
-	switch t := v.(type) {
-	case float64:
-		return t, true
-	case bool:
-		if t {
-			return 1, true
-		}
-		return 0, true
-	case string:
-		x, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
-		return x, err == nil && !math.IsNaN(x) && !math.IsInf(x, 0)
-	}
-	return 0, v == nil
-}
-
-func toNum(v any) float64 {
-	if x, ok := asNum(v); ok {
-		return x
-	}
-	return 0
-}
-
-func toStr(v any) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case float64:
-		return strconv.FormatFloat(math.Round(t*1e9)/1e9, 'f', -1, 64)
-	case bool:
-		return strconv.FormatBool(t)
-	case Pos:
-		return toStr(t.X) + ", " + toStr(t.Y)
-	}
-	return ""
-}
-
-func toBool(v any) bool {
-	switch t := v.(type) {
-	case Pos:
-		return true
-	case bool:
-		return t
-	case float64:
-		return t != 0
-	case string:
-		return t != "" && t != "0" && t != "false"
-	}
-	return false
 }
 
 func parseProgram(raw json.RawMessage) (Program, error) {
 	var p Program
 	err := json.Unmarshal(raw, &p)
+	if err == nil {
+		p.compile()
+	}
 	return p, err
 }

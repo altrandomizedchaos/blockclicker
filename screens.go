@@ -7,8 +7,6 @@ import (
 	"image/draw"
 	"image/gif"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -16,12 +14,6 @@ import (
 
 	_ "golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
-	"golang.org/x/image/font"
-	"golang.org/x/image/font/gofont/gobold"
-	"golang.org/x/image/font/gofont/goregular"
-	"golang.org/x/image/font/opentype"
-	"golang.org/x/image/math/fixed"
-	"golang.org/x/image/vector"
 	_ "golang.org/x/image/webp"
 )
 
@@ -44,6 +36,19 @@ type Design struct {
 	Drag        bool    `json:"drag"`    // the person can move it with the mouse
 	Through     bool    `json:"through"` // clicks go to whatever is behind it
 	Auto        bool    `json:"auto"`    // open it when the script starts
+
+	Color2      string  `json:"color2"` // the second color of a gradient
+	Grad        string  `json:"grad"`   // "", down, right, diagonal or round
+	Shape       string  `json:"shape"`  // "" for a rounded box, or oval, cut, hexagon, bubble...
+	BorderStyle string  `json:"borderStyle"`
+	Title       string  `json:"title"` // text on a bar along the top
+	TitleColor  string  `json:"titleColor"`
+	Close       bool    `json:"close"` // a button that hides it
+	Fit         string  `json:"fit"`   // how a picture fills the background: "", whole, stretch or tile
+	Dim         float64 `json:"dim"`   // darkens the background, in percent
+	Blur        float64 `json:"blur"`
+	Pad         float64 `json:"pad"` // extra space around printed text
+	Style       Style   `json:"style"`
 }
 
 func defaultDesign(n int) Design {
@@ -58,6 +63,26 @@ func (d *Design) tidy() {
 	d.X, d.Y = int(clamp(float64(d.X), -20000, 20000)), int(clamp(float64(d.Y), -20000, 20000))
 	d.Opacity, d.Round = clamp(d.Opacity, 0, 100), clamp(d.Round, 0, 2000)
 	d.Border, d.TextSize = clamp(d.Border, 0, 100), clamp(d.TextSize, 5, 400)
+	d.Dim, d.Blur, d.Pad = clamp(d.Dim, 0, 100), clamp(d.Blur, 0, 40), clamp(d.Pad, 0, 1000)
+	d.Style.tidy()
+}
+
+// top is the height of the title bar.
+func (d *Design) top() float64 {
+	if d.Title == "" {
+		return 0
+	}
+	return math.Round(clamp(d.TextSize, 12, 22)*1.35 + 10 + d.Border)
+}
+
+// closeBox is where the closing button sits.
+func (d *Design) closeBox() (x, y, size float64) {
+	const z = 18
+	y = d.Border + 7
+	if t := d.top(); t > 0 {
+		y = (t + d.Border - z) / 2
+	}
+	return float64(d.W) - d.Border - z - 7, y, z
 }
 
 // Item is one thing drawn on a mini screen. Drawing with the same name again replaces it.
@@ -68,7 +93,9 @@ type Item struct {
 	N          float64 // text size, how full a bar is, or the zoom of a live view
 	Color      string
 	Lines      []string
+	Nums       []float64
 	CX, CY     int // the place a live view looks at
+	Img        image.Image
 }
 
 type miniScreen struct {
@@ -78,7 +105,44 @@ type miniScreen struct {
 	log     []string
 	dirty   bool
 	pressed string
-	until   time.Time // effects vanish by themselves; mini screens don't
+	until   time.Time         // effects vanish by themselves; mini screens don't
+	styles  map[string]*Style // looks that blocks gave to one named thing
+	follow  bool              // it stays next to the pointer, fx, fy away from it
+	fx, fy  int
+}
+
+// style is how a named thing looks. Without a style of its own it uses the screen's.
+func (m *miniScreen) style(name string) Style {
+	if t := m.styles[name]; t != nil {
+		return *t
+	}
+	return m.Style
+}
+
+// restyle changes one named thing, or everything on the screen when there is no name.
+func (m *miniScreen) restyle(name string, f func(*Style)) {
+	if name == "" {
+		f(&m.Style)
+		for _, t := range m.styles {
+			f(t)
+			t.tidy()
+		}
+		return
+	}
+	t := m.styles[name]
+	if t == nil {
+		if len(m.styles) >= 500 {
+			return
+		}
+		if m.styles == nil {
+			m.styles = map[string]*Style{}
+		}
+		c := m.Style
+		t = &c
+		m.styles[name] = t
+	}
+	f(t)
+	t.tidy()
 }
 
 // Screens holds every mini screen and effect. The window code draws whatever is in here.
@@ -86,6 +150,7 @@ type Screens struct {
 	assets func(id string) ([]byte, error)
 	live   func(cx, cy, w, h int) *image.RGBA // a piece of the real screen
 	onMove func(n, x, y int)
+	cursor func() (int, int)
 
 	mu      sync.Mutex
 	list    map[int]*miniScreen
@@ -137,14 +202,31 @@ func (s *Screens) Edit(n int, f func(m *miniScreen)) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := s.list[n]
-	if m == nil {
-		m = &miniScreen{Design: defaultDesign(n)}
-		s.list[n] = m
-	}
+	m := s.get(n)
 	f(m)
 	m.tidy()
 	m.dirty = true
+}
+
+func (s *Screens) get(n int) *miniScreen {
+	m := s.list[n]
+	if m == nil {
+		m = &miniScreen{Design: defaultDesign(n), dirty: true}
+		s.list[n] = m
+	}
+	return m
+}
+
+// Shift changes only the place or the opacity of mini screen n, which needs no new drawing.
+func (s *Screens) Shift(n int, f func(m *miniScreen)) {
+	if n < 1 || n >= fxBase {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.get(n)
+	f(m)
+	m.tidy()
 }
 
 func (s *Screens) Get(n int) (Design, bool) {
@@ -206,6 +288,11 @@ func (s *Screens) shots(redraw func(n int, m *miniScreen, dirty bool) bool) []fr
 		}
 		if !m.shown {
 			continue
+		}
+		if m.follow && s.cursor != nil {
+			x, y := s.cursor()
+			m.X, m.Y = x+m.fx, y+m.fy
+			m.tidy()
 		}
 		f := frame{n: n, m: m, d: m.Design}
 		if redraw(n, m, m.dirty) {
@@ -271,7 +358,15 @@ func clickKey(n int, name string) string {
 	return string(rune('0'+n)) + strings.ToLower(strings.TrimSpace(name))
 }
 
+const closeName = "\x00close" // no button from a script can have this name
+
 func (m *miniScreen) buttonAt(x, y float64) *Item {
+	if m.Close {
+		if bx, by, z := m.closeBox(); x >= bx-4 && y >= by-4 && x < bx+z+4 && y < by+z+4 {
+			return &Item{Name: closeName}
+		}
+	}
+	y -= m.top()
 	for i := len(m.items) - 1; i >= 0; i-- {
 		if b := m.items[i]; b.Kind == "button" && x >= b.X && y >= b.Y && x < b.X+b.W && y < b.Y+b.H {
 			return b
@@ -292,7 +387,7 @@ func (s *Screens) Down(n int, x, y float64) (button, drag bool) {
 		m.pressed, m.dirty = b.Name, true
 		return true, false
 	}
-	return false, m.Drag
+	return false, m.Drag && !m.follow
 }
 
 func (s *Screens) Up(n int, x, y float64) {
@@ -303,7 +398,11 @@ func (s *Screens) Up(n int, x, y float64) {
 		return
 	}
 	if b := m.buttonAt(x, y); b != nil && b.Name == m.pressed {
-		s.clicks[clickKey(n, b.Name)]++
+		if b.Name == closeName {
+			m.shown = false
+		} else {
+			s.clicks[clickKey(n, b.Name)]++
+		}
 	}
 	m.pressed, m.dirty = "", true
 }
@@ -423,317 +522,163 @@ func fade(c color.RGBA, a float64) color.Color {
 	return color.NRGBA{c.R, c.G, c.B, uint8(clamp(a, 0, 1) * 255)}
 }
 
-const kappa = 0.5522848
-
-// shape fills a rounded rectangle; a large radius makes it a circle or an oval.
-func shape(dst draw.Image, x, y, w, h, r float64, c color.Color) {
-	b := dst.Bounds()
-	if w <= 0 || h <= 0 || x > float64(b.Dx()) || y > float64(b.Dy()) || x+w < 0 || y+h < 0 {
-		return
-	}
-	rx, ry := math.Min(r, w/2), math.Min(r, h/2)
-	z := vector.NewRasterizer(b.Dx(), b.Dy())
-	f := func(v float64) float32 { return float32(v) }
-	q := func(x1, y1, x2, y2, x3, y3 float64) { z.CubeTo(f(x1), f(y1), f(x2), f(y2), f(x3), f(y3)) }
-	kx, ky := rx*(1-kappa), ry*(1-kappa)
-	z.MoveTo(f(x+rx), f(y))
-	z.LineTo(f(x+w-rx), f(y))
-	q(x+w-kx, y, x+w, y+ky, x+w, y+ry)
-	z.LineTo(f(x+w), f(y+h-ry))
-	q(x+w, y+h-ky, x+w-kx, y+h, x+w-rx, y+h)
-	z.LineTo(f(x+rx), f(y+h))
-	q(x+kx, y+h, x, y+h-ky, x, y+h-ry)
-	z.LineTo(f(x), f(y+ry))
-	q(x, y+ky, x+kx, y, x+rx, y)
-	z.ClosePath()
-	z.Draw(dst, b, image.NewUniform(c), image.Point{})
-}
-
-// frameShape draws only the outline, t thick, inside the given box.
-func frameShape(dst draw.Image, x, y, w, h, r, t float64, c color.Color) {
-	b := dst.Bounds()
-	m := image.NewAlpha(b)
-	shape(m, x, y, w, h, r, color.Opaque)
-	hole := image.NewAlpha(b)
-	shape(hole, x+t, y+t, w-2*t, h-2*t, math.Max(0, r-t), color.Opaque)
-	for i := range m.Pix {
-		m.Pix[i] = uint8(max(0, int(m.Pix[i])-int(hole.Pix[i])))
-	}
-	draw.DrawMask(dst, b, image.NewUniform(c), image.Point{}, m, image.Point{}, draw.Over)
-}
-
-func line(dst draw.Image, x1, y1, x2, y2, t float64, c color.Color) {
-	dx, dy := x2-x1, y2-y1
-	l := math.Hypot(dx, dy)
-	if l == 0 {
-		return
-	}
-	nx, ny := -dy/l*t/2, dx/l*t/2
-	b := dst.Bounds()
-	z := vector.NewRasterizer(b.Dx(), b.Dy())
-	z.MoveTo(float32(x1+nx), float32(y1+ny))
-	z.LineTo(float32(x2+nx), float32(y2+ny))
-	z.LineTo(float32(x2-nx), float32(y2-ny))
-	z.LineTo(float32(x1-nx), float32(y1-ny))
-	z.ClosePath()
-	z.Draw(dst, b, image.NewUniform(c), image.Point{})
-}
-
-var fonts struct {
-	once  sync.Once
-	f     [2]*opentype.Font
-	mu    sync.Mutex
-	faces map[[2]int]font.Face
-}
-
-func face(size float64, bold bool) font.Face {
-	fonts.once.Do(func() {
-		dir := filepath.Join(os.Getenv("WINDIR"), "Fonts")
-		for i, name := range []string{"segoeui.ttf", "segoeuib.ttf"} {
-			b, err := os.ReadFile(filepath.Join(dir, name))
-			if err == nil {
-				fonts.f[i], err = opentype.Parse(b)
-			}
-			if err != nil {
-				fonts.f[i], _ = opentype.Parse([][]byte{goregular.TTF, gobold.TTF}[i])
-			}
-		}
-		fonts.faces = map[[2]int]font.Face{}
-	})
-	k := [2]int{int(clamp(size, 5, 400)), 0}
-	if bold {
-		k[1] = 1
-	}
-	fonts.mu.Lock()
-	defer fonts.mu.Unlock()
-	if len(fonts.faces) > 60 {
-		fonts.faces = map[[2]int]font.Face{}
-	}
-	fc := fonts.faces[k]
-	if fc == nil {
-		fc, _ = opentype.NewFace(fonts.f[k[1]], &opentype.FaceOptions{Size: float64(k[0]), DPI: 72, Hinting: font.HintingFull})
-		fonts.faces[k] = fc
-	}
-	return fc
-}
-
-func textWidth(t string, size float64, bold bool) float64 {
-	return float64(font.MeasureString(face(size, bold), t).Ceil())
-}
-
-// write draws text with its top-left corner at x, y.
-func write(dst draw.Image, t string, x, y, size float64, bold bool, c color.Color) {
-	fc := face(size, bold)
-	m := fc.Metrics()
-	for i, l := range strings.Split(t, "\n") {
-		d := font.Drawer{Dst: dst, Src: image.NewUniform(c), Face: fc, Dot: fixed.P(int(x), int(y)+m.Ascent.Ceil()+i*m.Height.Ceil())}
-		d.DrawString(l)
-	}
-}
-
-// wrap breaks text into lines that fit.
-func wrap(t string, width, size float64) []string {
-	var out []string
-	for _, l := range strings.Split(t, "\n") {
-		cur := ""
-		for _, w := range strings.Fields(l) {
-			if cur != "" && textWidth(cur+" "+w, size, false) > width {
-				out = append(out, cur)
-				cur = w
-			} else if cur == "" {
-				cur = w
-			} else {
-				cur += " " + w
-			}
-		}
-		out = append(out, cur)
-	}
-	return out
-}
-
-// premade lists the built-in backgrounds: colors from top to bottom, then a pattern.
-var premade = map[string]struct {
-	stops   []string
-	pattern string
-}{
-	"dots":   {[]string{"#f3f5f9", "#e8ecf4"}, "dots"},
-	"grid":   {[]string{"#1b4b8f", "#163d75"}, "grid"},
-	"night":  {[]string{"#0b1030", "#1c2352", "#3a2f63"}, "stars"},
-	"sunset": {[]string{"#3b2a63", "#c8506a", "#f7a35c"}, ""},
-	"ocean":  {[]string{"#7fd1e6", "#2a8fbd", "#12466f"}, "waves"},
-	"forest": {[]string{"#cfe5cf", "#6fa57a", "#254f3b"}, "hills"},
-	"aurora": {[]string{"#0a1c2e", "#127369", "#4bc58c", "#5a3f8f"}, "stars"},
-}
-
-func paintBack(dst *image.RGBA, name string) {
-	p := premade[name]
-	b := dst.Bounds()
-	w, h := b.Dx(), b.Dy()
-	for y := 0; y < h; y++ {
-		t := float64(y) / float64(max(1, h-1)) * float64(len(p.stops)-1)
-		i := min(int(t), len(p.stops)-2)
-		c := mix(hexColor(p.stops[i]), hexColor(p.stops[i+1]), t-float64(i))
-		draw.Draw(dst, image.Rect(0, y, w, y+1), image.NewUniform(c), image.Point{}, draw.Src)
-	}
-	switch p.pattern {
-	case "dots":
-		for y := 10; y < h; y += 20 {
-			for x := 10; x < w; x += 20 {
-				draw.Draw(dst, image.Rect(x, y, x+2, y+2), image.NewUniform(hexColor("#b9c2d4")), image.Point{}, draw.Src)
-			}
-		}
-	case "grid":
-		c := image.NewUniform(fade(hexColor("#ffffff"), .16))
-		for x := 0; x < w; x += 20 {
-			draw.Draw(dst, image.Rect(x, 0, x+1, h), c, image.Point{}, draw.Over)
-		}
-		for y := 0; y < h; y += 20 {
-			draw.Draw(dst, image.Rect(0, y, w, y+1), c, image.Point{}, draw.Over)
-		}
-	case "stars":
-		v := uint32(7)
-		for i := 0; i < w*h/900+6; i++ { // the same sky every time
-			v = v*1664525 + 1013904223
-			x, y := int(v>>8)%w, int(v>>20)%max(1, h*3/4)
-			s := 1 + int(v>>30)/3
-			draw.Draw(dst, image.Rect(x, y, x+s, y+s), image.NewUniform(fade(hexColor("#ffffff"), .35+float64(v>>28)/28)), image.Point{}, draw.Over)
-		}
-	case "waves", "hills":
-		amp, col := 0.035, "#0d3557"
-		if p.pattern == "hills" {
-			amp, col = 0.09, "#16382a"
-		}
-		for i := 0; i < 3; i++ {
-			c := image.NewUniform(fade(hexColor(col), .28))
-			for x := 0; x < w; x++ {
-				y := float64(h) * (.5 + .17*float64(i) + amp*math.Sin(float64(x)/float64(w)*math.Pi*float64(3+2*i)+float64(i)*1.7))
-				draw.Draw(dst, image.Rect(x, int(y), x+1, h), c, image.Point{}, draw.Over)
-			}
-		}
-	}
-}
-
-// cover scales a picture to fill the whole box, cutting off what sticks out.
-func cover(dst *image.RGBA, r image.Rectangle, src image.Image) {
-	b := src.Bounds()
-	k := math.Max(float64(r.Dx())/float64(b.Dx()), float64(r.Dy())/float64(b.Dy()))
-	w, h := float64(r.Dx())/k, float64(r.Dy())/k
-	x, y := b.Min.X+int((float64(b.Dx())-w)/2), b.Min.Y+int((float64(b.Dy())-h)/2)
-	xdraw.ApproxBiLinear.Scale(dst, r, src, image.Rect(x, y, x+max(1, int(w)), y+max(1, int(h))), draw.Over, nil)
-}
-
-func box(x, y, w, h float64) image.Rectangle {
-	return image.Rect(int(x), int(y), int(x+w), int(y+h))
-}
-
 // render draws the whole mini screen. again is true when it changes by itself, like a GIF.
 func (s *Screens) render(m *miniScreen) (img *image.RGBA, again bool) {
 	img = image.NewRGBA(image.Rect(0, 0, m.W, m.H))
-	fw, fh := float64(m.W), float64(m.H)
-	if _, ok := premade[m.Back]; ok && m.Pic == "" {
-		paintBack(img, m.Back)
+	fw, fh, top := float64(m.W), float64(m.H), m.top()
+	b := (*image.RGBA)(nil)
+	if m.Pic == "" {
+		b = backdrop(m.Back, m.W, m.H)
+	}
+	plain := false
+	if b != nil {
+		copy(img.Pix, b.Pix)
 	} else if m.Color != "none" {
-		draw.Draw(img, img.Bounds(), image.NewUniform(hexColor(m.Color)), image.Point{}, draw.Src)
+		if plain = m.Grad == "" || m.Color2 == ""; plain {
+			draw.Draw(img, img.Rect, image.NewUniform(hexColor(m.Color)), image.Point{}, draw.Src)
+		} else {
+			gradient(img, hexColor(m.Color), hexColor(m.Color2), m.Grad)
+		}
 	}
 	if p := s.pic(m.Pic); p != nil {
-		cover(img, img.Bounds(), p.frame())
-		again = p.g != nil
+		fill(img, img.Rect, p.frame(), m.Fit)
+		again, plain = p.g != nil, false
+	}
+	if m.Color != "none" {
+		if m.Blur > 0 && !plain {
+			blur(img.Pix, m.W, m.H, 4, int(m.Blur))
+		}
+		if m.Dim > 0 {
+			draw.Draw(img, img.Rect, image.NewUniform(color.NRGBA{0, 0, 0, uint8(m.Dim * 2.55)}), image.Point{}, draw.Over)
+		}
 	}
 	if len(m.log) > 0 {
-		pad := m.Border + 10
-		lh := float64(face(m.TextSize, false).Metrics().Height.Ceil())
+		pad, st := m.Border+10+m.Pad, m.Style
+		st.Wrap, st.Angle = 0, 0
+		fit := max(1, int((fh-top-2*pad)/lineHeight(m.TextSize, st)))
 		var ls []string
-		for _, l := range m.log {
-			ls = append(ls, wrap(l, fw-2*pad, m.TextSize)...)
+		for i := len(m.log) - 1; i >= 0 && len(ls) < fit; i-- { // from the newest line up, until it is full
+			ls = append(wrap(m.log[i], fw-2*pad, m.TextSize, st), ls...)
 		}
-		if n := max(1, int((fh-2*pad)/lh)); len(ls) > n {
-			ls = ls[len(ls)-n:]
+		ls = ls[max(0, len(ls)-fit):]
+		y := top + pad
+		if k, ok := map[string]float64{"oval": .5, "hexagon": .5, "diamond": .5, "heart": .42, "star": .52}[m.Shape]; ok { // these have no corner to write in
+			if y = math.Max(y, top+(fh-top)*k-float64(len(ls))*lineHeight(m.TextSize, st)/2); st.Align == "" {
+				st.Align = "center"
+			}
 		}
-		for i, l := range ls {
-			write(img, l, pad, pad+float64(i)*lh, m.TextSize, false, hexColor(m.TextColor))
-		}
+		x := map[string]float64{"": pad, "center": fw / 2, "right": fw - pad}[st.Align]
+		text(img, strings.Join(ls, "\n"), x, y, m.TextSize, hexColor(m.TextColor), st)
 	}
 	for _, it := range m.items {
-		c := hexColor(it.Color)
-		switch it.Kind {
-		case "text":
-			write(img, it.Text, it.X, it.Y, it.N, false, c)
-		case "rect":
-			shape(img, it.X, it.Y, it.W, it.H, 0, c)
-		case "round":
-			shape(img, it.X, it.Y, it.W, it.H, math.Min(it.W, it.H)/4, c)
-		case "circle":
-			shape(img, it.X, it.Y, it.W, it.H, 1e6, c)
-		case "ring":
-			frameShape(img, it.X, it.Y, it.W, it.H, 1e6, math.Max(2, math.Min(it.W, it.H)/12), c)
-		case "frame":
-			frameShape(img, it.X, it.Y, it.W, it.H, it.N, math.Max(2, math.Min(it.W, it.H)/40), c)
-		case "line":
-			line(img, it.X, it.Y, it.X+it.W, it.Y+it.H, 3, c)
-		case "bar":
-			r := math.Min(it.H/2, 10)
-			shape(img, it.X, it.Y, it.W, it.H, r, fade(hexColor("#808898"), .45))
-			if n := clamp(it.N, 0, 100) / 100; n > 0 {
-				shape(img, it.X, it.Y, math.Max(it.W*n, math.Min(it.W, 2*r)), it.H, r, c)
-			}
-		case "pic":
-			if p := s.pic(it.Text); p != nil {
-				f := p.frame()
-				b := f.Bounds()
-				w := clamp(it.W, 1, 4000)
-				xdraw.ApproxBiLinear.Scale(img, box(it.X, it.Y, w, math.Max(1, math.Min(4000, w*float64(b.Dy())/float64(b.Dx())))), f, b, draw.Over, nil)
-				again = again || p.g != nil
-			}
-		case "button":
-			if m.pressed == it.Name {
-				c = mix(c, color.RGBA{0, 0, 0, 255}, .25)
-			}
-			shape(img, it.X, it.Y, it.W, it.H, 8, c)
-			ink := color.RGBA{255, 255, 255, 255}
-			if int(c.R)*299+int(c.G)*587+int(c.B)*114 > 150000 {
-				ink = color.RGBA{29, 36, 51, 255}
-			}
-			size := math.Min(it.H*.5, m.TextSize)
-			for size > 6 && textWidth(it.Text, size, true) > it.W-8 {
-				size--
-			}
-			lh := float64(face(size, true).Metrics().Height.Ceil())
-			write(img, it.Text, it.X+(it.W-textWidth(it.Text, size, true))/2, it.Y+(it.H-lh)/2, size, true, ink)
-		case "list":
-			lh := float64(face(it.N, false).Metrics().Height.Ceil())
-			for i, l := range it.Lines {
-				y := it.Y + float64(i)*lh
-				if y > fh {
-					break
-				}
-				write(img, l, it.X, y, it.N, false, c)
-			}
-		case "view":
-			again = true
-			z := clamp(it.N, .1, 40)
-			w, h := clamp(it.W, 1, 4000), clamp(it.H, 1, 4000)
-			if s.live != nil {
-				if p := s.live(it.CX, it.CY, max(1, int(w/z)), max(1, int(h/z))); p != nil {
-					xdraw.ApproxBiLinear.Scale(img, box(it.X, it.Y, w, h), p, p.Bounds(), draw.Src, nil)
-				}
-			}
+		at, st := *it, m.style(it.Name)
+		at.Y += top
+		if it.Kind == "text" || it.Kind == "list" || it.Kind == "button" || st.Angle == 0 && st.Fade == 0 {
+			again = s.item(img, m, &at, st) || again
+			continue
 		}
-	}
-	if m.Border > 0 {
-		frameShape(img, 0, 0, fw, fh, m.Round, m.Border, hexColor(m.BorderColor))
-	}
-	if m.Round > 0 { // cut the corners
-		mask := image.NewAlpha(img.Bounds())
-		shape(mask, 0, 0, fw, fh, m.Round, color.Opaque)
-		for i, a := range mask.Pix {
-			if a != 255 {
-				for k := i * 4; k < i*4+4; k++ {
-					img.Pix[k] = uint8(int(img.Pix[k]) * int(a) / 255)
+		one := image.NewRGBA(img.Rect) // turned or see-through things are drawn on their own first
+		again = s.item(one, m, &at, st) || again
+		if st.Angle != 0 {
+			h := at.H
+			if it.Kind == "pic" {
+				h = at.W
+				if p := s.pic(it.Text); p != nil {
+					h *= shapeOf(p.frame())
 				}
 			}
+			one = turn(one, at.X+at.W/2, at.Y+h/2, st.Angle)
 		}
+		draw.DrawMask(img, img.Rect, one, image.Point{}, image.NewUniform(color.Alpha{uint8((100 - st.Fade) * 2.55)}), image.Point{}, draw.Over)
 	}
+	if top > 0 {
+		bar := hexColor(orElse(m.TitleColor, m.BorderColor))
+		draw.Draw(img, image.Rect(0, 0, m.W, int(top)), image.NewUniform(bar), image.Point{}, draw.Src)
+		size, st := clamp(m.TextSize, 12, 22), Style{Font: m.Style.Font, Bold: true}
+		text(img, m.Title, m.Border+12, (top+m.Border-lineHeight(size, st))/2, size, inkOn(bar), st)
+	}
+	if m.Close {
+		x, y, z := m.closeBox()
+		red := color.RGBA{214, 69, 65, 255}
+		if m.pressed == closeName {
+			red = color.RGBA{150, 40, 38, 255}
+		}
+		shape(img, x, y, z, z, 5, red)
+		line(img, x+5, y+5, x+z-5, y+z-5, 2, color.White)
+		line(img, x+z-5, y+5, x+5, y+z-5, 2, color.White)
+	}
+	trimEdge(img, &m.Design)
 	return img, again
+}
+
+// shapeOf is a picture's height for a width of 1.
+func shapeOf(p image.Image) float64 { b := p.Bounds(); return float64(b.Dy()) / float64(b.Dx()) }
+
+// item draws one thing on a mini screen.
+func (s *Screens) item(img *image.RGBA, m *miniScreen, it *Item, st Style) (again bool) {
+	c := hexColor(it.Color)
+	switch it.Kind {
+	case "text":
+		text(img, it.Text, it.X, it.Y, it.N, c, st)
+	case "rect":
+		shape(img, it.X, it.Y, it.W, it.H, 0, c)
+	case "round":
+		shape(img, it.X, it.Y, it.W, it.H, math.Min(it.W, it.H)/4, c)
+	case "circle":
+		shape(img, it.X, it.Y, it.W, it.H, 1e6, c)
+	case "ring":
+		frameShape(img, it.X, it.Y, it.W, it.H, 1e6, math.Max(2, math.Min(it.W, it.H)/12), c)
+	case "frame":
+		frameShape(img, it.X, it.Y, it.W, it.H, 0, math.Max(2, math.Min(it.W, it.H)/40), c)
+	case "line":
+		line(img, it.X, it.Y, it.X+it.W, it.Y+it.H, 3, c)
+	case "bar":
+		r := math.Min(it.H/2, 10)
+		shape(img, it.X, it.Y, it.W, it.H, r, fade(hexColor("#808898"), .45))
+		if n := clamp(it.N, 0, 100) / 100; n > 0 {
+			shape(img, it.X, it.Y, math.Max(it.W*n, math.Min(it.W, 2*r)), it.H, r, c)
+		}
+	case "dial":
+		dial(img, it.X, it.Y, it.W, clamp(it.N, 0, 100)/100, c)
+	case "chart-line", "chart-bars":
+		chart(img, it, c)
+	case "pic":
+		if p := s.pic(it.Text); p != nil {
+			f, w := p.frame(), clamp(it.W, 1, 4000)
+			xdraw.ApproxBiLinear.Scale(img, box(it.X, it.Y, w, clamp(w*shapeOf(f), 1, 4000)), f, f.Bounds(), draw.Over, nil)
+			again = p.g != nil
+		}
+	case "image":
+		xdraw.ApproxBiLinear.Scale(img, box(it.X, it.Y, it.W, it.H), it.Img, it.Img.Bounds(), draw.Src, nil)
+	case "button":
+		if m.pressed == it.Name {
+			c = mix(c, color.RGBA{0, 0, 0, 255}, .25)
+		}
+		shape(img, it.X, it.Y, it.W, it.H, 8, c)
+		t := Style{Font: st.Font, Bold: true, Italic: st.Italic, Under: st.Under}
+		size := math.Min(it.H*.5, m.TextSize)
+		for size > 6 && textWidth(it.Text, size, t) > it.W-8 {
+			size--
+		}
+		text(img, it.Text, it.X+(it.W-textWidth(it.Text, size, t))/2, it.Y+(it.H-lineHeight(size, t))/2, size, inkOn(c), t)
+	case "list":
+		st.Wrap, st.Angle = 0, 0
+		n := int(clamp((float64(m.H)-it.Y)/lineHeight(it.N, st)+1, 0, float64(len(it.Lines))))
+		text(img, strings.Join(it.Lines[:n], "\n"), it.X, it.Y, it.N, c, st)
+	case "view":
+		again = true
+		z, w, h := clamp(it.N, .1, 40), clamp(it.W, 1, 4000), clamp(it.H, 1, 4000)
+		if s.live != nil {
+			if p := s.live(it.CX, it.CY, max(1, int(w/z)), max(1, int(h/z))); p != nil {
+				xdraw.ApproxBiLinear.Scale(img, box(it.X, it.Y, w, h), p, p.Bounds(), draw.Src, nil)
+			}
+		}
+	default:
+		if p := polygons[it.Kind]; p != nil {
+			poly(img, it.X, it.Y, it.W, it.H, c, p)
+		}
+	}
+	return again
 }
 
 // Picture renders a design for the designer's preview.
@@ -741,7 +686,6 @@ func (s *Screens) Picture(d Design) *image.RGBA {
 	d.tidy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	img, _ := s.render(&miniScreen{Design: d, items: []*Item{
-		{Kind: "text", Text: "Your text", X: d.Border + 12, Y: d.Border + 10, N: d.TextSize, Color: d.TextColor}}})
+	img, _ := s.render(&miniScreen{Design: d, log: []string{"Your text", "looks like this"}})
 	return img
 }

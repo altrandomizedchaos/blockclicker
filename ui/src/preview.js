@@ -2,8 +2,8 @@
 import { label } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
-const BTN = { left: 'Left', right: 'Right', middle: 'Middle' };
-const HUE = { left: '#ffd23f', right: '#ff7a59', middle: '#6ee7ff' };
+const BTN = { left: 'Left', right: 'Right', middle: 'Middle', back: 'Back', forward: 'Forward' };
+const HUE = { left: '#ffd23f', right: '#ff7a59', middle: '#6ee7ff', back: '#b9a5ff', forward: '#9be88a' };
 const LIFE = 700; // how long a click stays visible, in ms
 
 export function createPreview({ api, start, onMark, onError }) {

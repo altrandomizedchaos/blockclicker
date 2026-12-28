@@ -1,7 +1,7 @@
 {
- "version": "1.6.0",
- "file": "BlockClicker-1.6.0.exe",
- "sha256": "f6c32baf36a4d436623d2acc69aa0af9cd005de43c62f6fc8bb05c3c7afc145c",
- "size": 12061696,
- "notes": "- 17 animated backgrounds and 9 animated block skins, in Look\n- Look now has a Normal and an Animated section for both\n- Choose how fast animations move, or hold them still"
+ "version": "1.7.0",
+ "file": "BlockClicker-1.7.0.exe",
+ "sha256": "ac177cb8a3bbf6d7d2d18de17fe1fcb5fb46d66ba9d895a72f782a57ad1e2ba7",
+ "size": 12113920,
+ "notes": "- Moving versions of all 21 normal backgrounds and all 7 normal block skins\n- Find them in Look, under Animated"
 }

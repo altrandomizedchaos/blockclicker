@@ -596,6 +596,7 @@ function screenMoved(m) {
 // ---- skins and backgrounds ----
 const backUrl = (name, w, h) => `/api/back/${name}?w=${w}&h=${h}&t=${token}`;
 const isGif = (id) => /\.gif$/i.test((id || '').split('|')[0]);
+const kind = (id) => (id.startsWith('m_') ? 'Moving versions of the normal ones' : 'More');
 const SPEEDS = [['Slow', 'slow', 0.45], ['Normal', '', 1], ['Fast', 'fast', 2], ['Hold still', 'still', 0]];
 const under = (id, w, h) => { const b = SCENES[id] ? SCENES[id].base : id; return PREMADE.some((x) => x[1] === b) ? `url("${backUrl(b, w, h)}") center/cover` : b; };
 motion.busy(() => state !== 'idle');
@@ -613,7 +614,7 @@ function applyLook(l = settings) {
     applyLook.scene = scene; applyLook.stop = null; box.replaceChildren();
     if (scene) {
       const c = el('canvas'); box.append(c);
-      applyLook.stop = play(c, SCENES[scene], () => { const w = box.clientWidth, h = box.clientHeight, k = Math.min(1, 1600 / w || 1); return [w * k, h * k]; });
+      applyLook.stop = play(c, SCENES[scene], () => { const w = box.clientWidth, h = box.clientHeight, k = Math.min(1, 1600 / w || 1); return [w * k, h * k]; }, backUrl);
     }
   }
   box.style.setProperty('--dim', own || BACKDROPS[id].dark ? (l.dim || 0) / 100 : 0);
@@ -627,11 +628,14 @@ $('look').onclick = async () => {
       // Two sections, one shown at a time. It opens on the one that holds the current choice.
       const sections = (title, cls, items, now, choose) => {
         const boxes = [false, true].map(() => el('div', { className: 'looks ' + cls })), tabs = el('div', { className: 'turns', role: 'group', ariaLabel: title });
-        const show = (k) => boxes.forEach((b, i) => { b.hidden = i !== k; tabs.children[i].classList.toggle('on', i === k); tabs.children[i].setAttribute('aria-pressed', i === k); });
+        const show = (k) => { boxes.forEach((b, i) => { b.hidden = i !== k; tabs.children[i].classList.toggle('on', i === k); tabs.children[i].setAttribute('aria-pressed', i === k); }); motion.refresh(); };
         ['Normal', 'Animated'].forEach((name, i) => tabs.append(btn(name, 'ghost', () => show(i))));
+        let group = '';
         for (const it of items) {
           const t = btn('', 'tile' + (it.id === now ? ' on' : ''), () => { for (const b of boxes) for (const x of b.children) x.classList.toggle('on', x === t); choose(it.id); applyLook(l); });
-          t.append(it.pic, it.name); boxes[+it.moves].append(t);
+          t.append(it.pic, it.name);
+          if (it.group && it.group !== group) boxes[1].append(el('h5', { textContent: group = it.group }));
+          boxes[+it.moves].append(t);
         }
         show(+items.some((it) => it.id === now && it.moves));
         return [el('div', { className: 'sect' }, el('h4', { textContent: title }), tabs), ...boxes];
@@ -639,13 +643,13 @@ $('look').onclick = async () => {
       const skins = Object.entries(SKINS).map(([id, s]) => {
         let pic;
         if (ALIVE[id]) { const [p, stop] = sample(id, SAMPLE); pic = p; stops.push(stop); } else pic = el('span', { className: 'chips' }, ...swatch(id).map((c) => { const i = el('i'); i.style.cssText = `background:${c.fill};border-color:${c.line}`; return i; }));
-        return { id, name: s.name, pic, moves: !!ALIVE[id] };
+        return { id, name: s.name, pic, moves: !!ALIVE[id], group: ALIVE[id] && kind(id) };
       });
       const scene = (css) => { const i = el('span', { className: 'scene' }); i.style.background = css; return i; };
       const backs = Object.entries(BACKDROPS).map(([id, b]) => {
         const pic = scene(under(id, 240, 100));
-        if (SCENES[id]) { const c = el('canvas'); pic.append(c); let first = true; stops.push(play(c, { draw: (...a) => { if (first || c.offsetParent) SCENES[id].draw(...a); first = false; } }, () => [240, 100])); }
-        return { id, name: b.name, pic, moves: !!SCENES[id] };
+        if (SCENES[id]) { const c = el('canvas'); pic.append(c); stops.push(play(c, SCENES[id], () => (c.offsetParent ? [240, 100] : [0, 0]), backUrl)); }
+        return { id, name: b.name, pic, moves: !!SCENES[id], group: SCENES[id] && kind(id) };
       });
       if (l.picture) backs.unshift({ id: 'custom', name: 'Yours', pic: scene(`url("${assetUrl(l.picture)}") center/cover`), moves: isGif(l.picture) });
       const dim = el('input', { type: 'range', min: 0, max: 80, value: l.dim || 0, ariaLabel: 'Darken the background' });

@@ -83,8 +83,8 @@ dialog h4{margin:14px 0 8px;font-size:13px}
 .chk{display:flex;gap:8px;align-items:center}
 .stage{display:grid;place-items:center;height:300px;border-radius:10px;background:repeating-conic-gradient(#e6eaf1 0 25%,#f6f8fb 0 50%) 0 0/20px 20px}.stage[hidden]{display:none}.stage img{max-width:96%;max-height:290px}
 header .plain{padding:7px 9px}#name{width:210px}
-.skin-pastel .blocklyDraggable .blocklyText:not(.swatchtext),.skin-paper .blocklyDraggable .blocklyText:not(.swatchtext){fill:#1d2433!important}
-.skin-pastel .blocklyDropdownField image,.skin-paper .blocklyDropdownField image{filter:invert(.85)}
+.skin-pastel .blocklyDraggable .blocklyText:not(.swatchtext),.skin-paper .blocklyDraggable .blocklyText:not(.swatchtext),.skin-m_pastel .blocklyDraggable .blocklyText:not(.swatchtext),.skin-m_paper .blocklyDraggable .blocklyText:not(.swatchtext){fill:#1d2433!important}
+.skin-pastel .blocklyDropdownField image,.skin-paper .blocklyDropdownField image,.skin-m_pastel .blocklyDropdownField image,.skin-m_paper .blocklyDropdownField image{filter:invert(.85)}
 .blocklyFlyoutButtonBackground{fill:#1d2433!important}.blocklyFlyoutButton{cursor:pointer}
 .skin-neon .blocklyDraggable>.blocklyPath{stroke-width:2px;filter:drop-shadow(0 0 3px currentColor)}
 .skin-glass .blocklyDraggable>.blocklyPath{fill-opacity:.72;stroke-width:1.5px}
@@ -114,3 +114,4 @@ header .plain{padding:7px 9px}#name{width:210px}
 .skins{align-content:start;max-height:min(210px,24vh);overflow:auto;padding:2px}svg.chips{height:36px;padding:0}
 .skin-pulse .blocklyDraggable>.blocklyPath{stroke-width:2px}.skin-galaxy .blocklyDraggable>.blocklyPath{stroke-width:1.5px}
 dialog.lookbox{width:min(720px,94vw);max-width:none;padding-bottom:0}.lookbox .looks{grid-template-columns:repeat(5,1fr)}.lookbox>.row{position:sticky;bottom:0;background:var(--panel);margin:0;padding:12px 0 16px}
+.looks h5{grid-column:1/-1;margin:4px 0 0;font-size:12.5px;font-weight:600;color:var(--soft)}#backdrop canvas,.scene canvas{transition:opacity .5s}

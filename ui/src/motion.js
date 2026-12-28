@@ -1,14 +1,14 @@
 // Animated backgrounds. Every scene is a function of time, so it never needs to remember or load anything.
 // `base` is what lies under the moving part: a premade picture by name, or a CSS background.
-const TAU = Math.PI * 2, { sin, cos, abs, min, max, hypot, floor, pow } = Math;
-const wrap = (v, n) => ((v % n) + n) % n;
+export const TAU = Math.PI * 2, { sin, cos, abs, min, max, hypot, floor, pow } = Math;
+export const wrap = (v, n) => ((v % n) + n) % n;
 // The same number from 0 to 1 every time for the same i and k.
-const R = (i, k = 0) => { const v = sin(i * 127.1 + k * 311.7 + 17.3) * 43758.5453; return v - floor(v); };
-const dot = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); };
+export const R = (i, k = 0) => { const v = sin(i * 127.1 + k * 311.7 + 17.3) * 43758.5453; return v - floor(v); };
+export const dot = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); };
 
 // Soft glowing dots are drawn once per color and then stamped.
 const glows = new Map();
-function glow(c, x, y, r, rgb, a = 1) {
+export function glow(c, x, y, r, rgb, a = 1) {
   let g = glows.get(rgb);
   if (!g) {
     g = document.createElement('canvas'); g.width = g.height = 64;
@@ -18,10 +18,21 @@ function glow(c, x, y, r, rgb, a = 1) {
   }
   c.globalAlpha = max(0, min(1, a)); c.drawImage(g, x - r, y - r, r * 2, r * 2); c.globalAlpha = 1;
 }
-function band(c, w, h, top, fill) { // everything under a line
+export function band(c, w, h, top, fill) { // everything under a line
   c.beginPath(); c.moveTo(0, h);
   for (let x = 0; x <= w + 1; x += w / 60) c.lineTo(x, top(x / w));
   c.lineTo(w, h); c.closePath(); c.fillStyle = fill; c.fill();
+}
+
+export function meteors(c, w, h, t, n) {
+  for (let i = 0; i < n; i++) {
+    const every = 5 + i * 2.3, k = floor(t / every + R(i, 5)), f = wrap(t / every + R(i, 5), 1) * every / 1.1;
+    if (f > 1) continue;
+    const x = (0.25 + 0.75 * R(k, i + 6)) * w - f * w * 0.35, y = R(k, i + 9) * h * 0.4 + f * h * 0.32, l = h * 0.2 * sin(f * Math.PI);
+    const g = c.createLinearGradient(x, y, x + l * 1.1, y - l * 0.57); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(170,200,255,0)');
+    c.strokeStyle = g; c.lineWidth = max(1, h / 420); c.lineCap = 'round'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + l * 1.1, y - l * 0.57); c.stroke();
+    glow(c, x, y, h * 0.018, '255,255,255', sin(f * Math.PI));
+  }
 }
 
 export const SCENES = {
@@ -40,14 +51,7 @@ export const SCENES = {
   } },
   a_meteors: { name: 'Shooting stars', base: 'night', draw(c, w, h, t) {
     for (let i = 0; i < 70; i++) glow(c, R(i) * w, R(i, 1) * h * 0.75, h * (0.004 + 0.007 * R(i, 2)), '225,235,255', 0.5 + 0.5 * sin(t * (0.8 + 2 * R(i, 3)) + i));
-    for (let i = 0; i < 4; i++) {
-      const every = 5 + i * 2.3, n = floor(t / every + R(i, 5)), f = wrap(t / every + R(i, 5), 1) * every / 1.1;
-      if (f > 1) continue;
-      const x = (0.25 + 0.75 * R(n, i + 6)) * w - f * w * 0.35, y = R(n, i + 9) * h * 0.4 + f * h * 0.32, l = h * 0.2 * sin(f * Math.PI);
-      const g = c.createLinearGradient(x, y, x + l * 1.1, y - l * 0.57); g.addColorStop(0, '#fff'); g.addColorStop(1, 'rgba(170,200,255,0)');
-      c.strokeStyle = g; c.lineWidth = max(1, h / 420); c.lineCap = 'round'; c.beginPath(); c.moveTo(x, y); c.lineTo(x + l * 1.1, y - l * 0.57); c.stroke();
-      glow(c, x, y, h * 0.018, '255,255,255', sin(f * Math.PI));
-    }
+    meteors(c, w, h, t, 4);
   } },
   a_aurora: { name: 'Northern lights', base: 'linear-gradient(#050a1f,#0b1f3a 55%,#123a4a)', draw(c, w, h, t) {
     for (let i = 0; i < 80; i++) { c.fillStyle = `rgba(255,255,255,${0.25 + 0.5 * R(i, 3)})`; dot(c, R(i) * w, R(i, 1) * h * 0.8, h * 0.0006 + h * 0.0014 * R(i, 2)); }
@@ -217,7 +221,8 @@ export const motion = {
   add(mover) { movers.add(mover); mover(time); this.wake(); return () => movers.delete(mover); },
   speed(v) { speed = v; this.wake(); },
   busy(f) { busy = f; },
-  running: () => going !== 0,
+  // refresh draws one picture even when everything holds still, for when something was opened or resized.
+  refresh() { for (const m of movers) m(time); },
   wake() { if (!going && movers.size && speed > 0 && !document.hidden) { last = performance.now(); going = requestAnimationFrame(tick); } },
 };
 function tick(now) {
@@ -231,18 +236,36 @@ function tick(now) {
   }
   going = requestAnimationFrame(tick);
 }
+addEventListener('resize', () => { motion.refresh(); setTimeout(() => motion.refresh(), 500); });
 document.addEventListener('visibilitychange', () => motion.wake());
 
 // play shows a scene on a canvas until the returned function is called.
-export function play(canvas, scene, size) {
+// Some scenes are put together from pictures that the app paints. url(name, w, h) says where to get one.
+export function play(canvas, scene, size, url) {
   const c = canvas.getContext('2d');
-  let slow = 0, shrink = 1;
-  const fit = () => { const [w, h] = size(); const W = max(1, Math.round(w * shrink)), H = max(1, Math.round(h * shrink)); if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; } };
-  return motion.add((t) => {
-    fit(); const a = performance.now();
-    c.clearRect(0, 0, canvas.width, canvas.height); scene.draw(c, canvas.width, canvas.height, t);
+  let slow = 0, shrink = 1, pics = null, memo = {}, want = '', since = 0, gone = false;
+  if (scene.pics) canvas.style.opacity = 0; // it fades in once its pictures are here
+  const load = async (w, h) => {
+    const key = want, made = {};
+    const wait = Object.entries(scene.pics).map(async ([k, [name, wide = 1]]) => { const i = new Image(); i.src = url(name, Math.min(2560, Math.round(w * wide)), h); made[k] = i; await i.decode(); });
+    try { await Promise.all(wait); } catch { return; } // the still picture underneath stays
+    if (gone || key !== want) return;
+    pics = made; memo = {}; canvas.width = w; canvas.height = h; canvas.style.opacity = 1; frame(motion.time);
+  };
+  const frame = (t) => {
+    const [w, h] = size().map((v) => max(1, Math.round(v * shrink))), now = performance.now();
+    if (w < 2 || h < 2) return;
+    if (canvas.width !== w || canvas.height !== h || (scene.pics && !want)) {
+      if (!scene.pics) { canvas.width = w; canvas.height = h; memo = {}; } else if (want !== w + 'x' + h) {
+        if (!want || now - since > 400) { want = w + 'x' + h; load(w, h); } // not at every step while the window is being resized
+      }
+    } else since = now;
+    if (scene.pics && !pics) return;
+    c.clearRect(0, 0, canvas.width, canvas.height); scene.draw(c, canvas.width, canvas.height, t, pics, memo);
     // On a slow computer it uses fewer pixels rather than holding up the editor.
-    slow = slow * 0.9 + (performance.now() - a) * 0.1;
+    slow = slow * 0.9 + (performance.now() - now) * 0.1;
     if (slow > 9 && shrink > 0.4) { shrink *= 0.75; slow = 0; }
-  });
+  };
+  const stop = motion.add(frame);
+  return () => { gone = true; stop(); };
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"net/http"
 	"strconv"
 	"time"
@@ -83,6 +84,14 @@ func (a *App) labRoutes(m *http.ServeMux) {
 		var img image.Image
 		if _, found := premade[r.PathValue("name")]; found {
 			img = backdrop(r.PathValue("name"), size("w", 1600), size("h", 900))
+		} else if part, clear := piece(r.PathValue("name"), size("w", 1600), size("h", 900)); part != nil {
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			if clear {
+				w.Header().Set("Content-Type", "image/png")
+				_ = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(w, part)
+				return
+			}
+			img = part
 		}
 		if img == nil {
 			http.NotFound(w, r)

@@ -3,6 +3,7 @@ import { Blockly } from './blocks.js';
 import { PREMADE } from './more.js';
 import { ALIVE } from './alive.js';
 import { SCENES } from './motion.js';
+import { MOVING } from './moving.js';
 
 export { ALIVE, SCENES };
 
@@ -20,6 +21,8 @@ export const SKINS = {
   paper: { name: 'Paper', make: (c) => ['#fffdf6', mix(c, '#fffdf6', 0.82), c] },
   ink: { name: 'Ink', make: (c, i) => { const g = mix('#2a3040', '#6a7488', (i % 6) / 5); return [g, mix(g, '#000000', 0.25), mix(g, '#ffffff', 0.35)]; } },
 };
+// The moving originals use the colors of the skins they come from.
+for (const id in ALIVE) if (id.startsWith('m_')) ALIVE[id].colors ||= SKINS[id.slice(2)].make;
 for (const id in ALIVE) SKINS[id] = { name: ALIVE[id].name, make: ALIVE[id].colors };
 export const COLORS = Object.values(BASE), SAMPLE = ['mouse', 'control', 'keys'].map((k) => BASE[k]);
 
@@ -28,7 +31,7 @@ export function theme(skin) {
   Object.entries(BASE).forEach(([k, c], i) => {
     const [colourPrimary, colourSecondary, colourTertiary] = s.make(c, i);
     blockStyles[k + '_blocks'] = { colourPrimary, colourSecondary, colourTertiary, hat: k === 'events' ? 'cap' : '' };
-    categoryStyles[k + '_cat'] = { colour: ['neon', 'paper', 'pulse', 'galaxy'].includes(skin) ? colourTertiary : colourPrimary };
+    categoryStyles[k + '_cat'] = { colour: ['neon', 'paper', 'pulse', 'galaxy', 'm_neon', 'm_paper'].includes(skin) ? colourTertiary : colourPrimary };
   });
   blockStyles.math_blocks = blockStyles.text_blocks = blockStyles.ops_blocks;
   blockStyles.variable_blocks = blockStyles.vars_blocks;
@@ -43,4 +46,9 @@ export const swatch = (skin) => ['mouse', 'control', 'keys'].map((k, i) => { con
 // The premade backgrounds are painted by the app, sharp at any size.
 const LIGHT = ['dots', 'paper', 'marble'];
 export const BACKDROPS = Object.fromEntries(PREMADE.map(([name, id]) => [id, { name: name[0].toUpperCase() + name.slice(1), dark: !LIGHT.includes(id) }]));
+for (const [name, id] of PREMADE) if (MOVING[id]) { MOVING[id].name = name[0].toUpperCase() + name.slice(1); MOVING[id].base = id; MOVING[id].light = LIGHT.includes(id); }
+const rest = { ...SCENES };
+for (const id in rest) delete SCENES[id];
+for (const [, id] of PREMADE) SCENES['m_' + id] = MOVING[id]; // the moving originals come first
+Object.assign(SCENES, rest);
 for (const id in SCENES) BACKDROPS[id] = { name: SCENES[id].name, dark: !SCENES[id].light };
